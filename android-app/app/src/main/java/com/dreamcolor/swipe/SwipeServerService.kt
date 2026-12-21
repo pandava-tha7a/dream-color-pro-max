@@ -108,8 +108,9 @@ class SwipeServerService : Service() {
         val method = requestParts.getOrNull(0).orEmpty()
         val path = requestParts.getOrNull(1).orEmpty()
         Log.i(TAG, "Received request path: $path")
+        var statusLine = "HTTP/1.1 200 OK"
         val responseBody = if (method == "GET") {
-            when (path) {
+            when (path.substringBefore('?')) {
                 "/next" -> {
                     SwipeAccessibilityService.instance?.swipeUp()
                     "OK"
@@ -118,16 +119,19 @@ class SwipeServerService : Service() {
                     SwipeAccessibilityService.instance?.swipeDown()
                     "OK"
                 }
-                "/seek?amount=10" -> {
-                    SwipeAccessibilityService.instance?.doubleTapSeek(forward = true)
-                    "OK"
-                }
-                "/seek?amount=-10" -> {
-                    SwipeAccessibilityService.instance?.doubleTapSeek(forward = false)
-                    "OK"
+                "/seek" -> {
+                    val amount = parseIntQueryParameter(path, "amount")
+                    if (amount == null || amount == 0) {
+                        statusLine = "HTTP/1.1 400 Bad Request"
+                        Log.w(TAG, "Invalid seek amount in request path: $path")
+                        "Invalid seek amount"
+                    } else {
+                        SwipeAccessibilityService.instance?.doubleTapSeek(amount > 0)
+                        "OK"
+                    }
                 }
                 "/ping" -> SwipeAccessibilityService.instance?.statusText()
-                    ?: "OK shortForm=false longForm=false pkg=unknown"
+                    ?: "OK shortForm=false longForm=false pkg=unknown playerBounds=none"
                 else -> "OK"
             }
         } else {
@@ -135,7 +139,7 @@ class SwipeServerService : Service() {
         }
 
         val body = responseBody.toByteArray(Charsets.UTF_8)
-        val responseHeaders = "HTTP/1.1 200 OK\r\n" +
+        val responseHeaders = "$statusLine\r\n" +
             "Content-Length: ${body.size}\r\n" +
             "Connection: close\r\n" +
             "Content-Type: text/plain; charset=utf-8\r\n\r\n"
@@ -145,6 +149,13 @@ class SwipeServerService : Service() {
             flush()
         }
     }
+
+    private fun parseIntQueryParameter(path: String, name: String): Int? =
+        path.substringAfter('?', missingDelimiterValue = "")
+            .split('&')
+            .firstOrNull { it.substringBefore('=') == name }
+            ?.substringAfter('=', missingDelimiterValue = "")
+            ?.toIntOrNull()
 
     companion object {
         private const val TAG = "SwipeServerService"

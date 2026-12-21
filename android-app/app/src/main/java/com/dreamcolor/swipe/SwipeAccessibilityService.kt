@@ -3,6 +3,7 @@ package com.dreamcolor.swipe
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.graphics.Rect
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -55,7 +56,9 @@ class SwipeAccessibilityService : AccessibilityService() {
         if (packageName !in LONG_FORM_PACKAGES || isShortFormActive()) {
             return false
         }
-        return containsAnyMarker(root, LONG_FORM_MARKERS)
+        return containsAnyMarker(root, LONG_FORM_MARKERS) ||
+            hasLargeVisibleSurface(root) ||
+            hasLargeCenteredPlayerBounds(root)
     }
 
     fun doubleTapSeek(forward: Boolean): Boolean {
@@ -65,19 +68,25 @@ class SwipeAccessibilityService : AccessibilityService() {
         }
 
         val metrics = resources.displayMetrics
-        val x = metrics.widthPixels * if (forward) 0.85f else 0.15f
-        val y = metrics.heightPixels * 0.5f
+        val bounds = findPlayerBounds()
+            ?: Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
+        val x = bounds.left + bounds.width() * if (forward) 0.82f else 0.18f
+        val y = bounds.top + bounds.height() * 0.5f
         val gesture = GestureDescription.Builder()
             .addStroke(createTapStroke(x, y, startTime = 0))
-            .addStroke(createTapStroke(x, y, startTime = 130))
+            .addStroke(createTapStroke(x, y, startTime = TAP_DURATION_MS + TAP_DELAY_MS))
             .build()
         return dispatchGesture(gesture, null, null)
     }
 
     fun statusText(): String {
         val packageName = getActiveRoot()?.packageName?.toString() ?: "unknown"
+        val playerBounds = findPlayerBounds()?.let {
+            "${it.left},${it.top},${it.right},${it.bottom}"
+        } ?: "none"
         return "OK shortForm=${isShortFormActive()} " +
-            "longForm=${isLongFormVideoActive()} pkg=$packageName"
+            "longForm=${isLongFormVideoActive()} pkg=$packageName " +
+            "playerBounds=$playerBounds"
     }
 
     private fun dispatchSwipe(startAtBottom: Boolean) {
@@ -104,6 +113,131 @@ class SwipeAccessibilityService : AccessibilityService() {
             startTime,
             TAP_DURATION_MS
         )
+
+    private fun findPlayerBounds(): Rect? {
+        val root = getActiveRoot() ?: return null
+        val metrics = resources.displayMetrics
+        var bestPlayerBounds: Rect? = null
+        var largestSurfaceBounds: Rect? = null
+
+        fun scan(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > MAX_NODE_DEPTH) {
+                return
+            }
+
+            if (node.isVisibleToUser) {
+                val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+                val className = node.className?.toString()?.lowercase().orEmpty()
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                val isPlayerNode = PLAYER_BOUNDS_MARKERS.any {
+                    viewId.contains(it) || className.contains(it)
+                }
+
+                if (
+                    isPlayerNode &&
+                    bounds.width() >= metrics.widthPixels * PLAYER_MIN_WIDTH_RATIO &&
+                    bounds.height() >= metrics.heightPixels * PLAYER_MIN_HEIGHT_RATIO &&
+                    (bestPlayerBounds == null || bounds.width() * bounds.height() >
+                        bestPlayerBounds!!.width() * bestPlayerBounds!!.height())
+                ) {
+                    bestPlayerBounds = Rect(bounds)
+                }
+
+                if (
+                    isSurfaceOrTextureView(className) &&
+                    (largestSurfaceBounds == null || bounds.width() * bounds.height() >
+                        largestSurfaceBounds!!.width() * largestSurfaceBounds!!.height())
+                ) {
+                    largestSurfaceBounds = Rect(bounds)
+                }
+            }
+
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                scan(child, depth + 1)
+            }
+        }
+
+        scan(root, 0)
+        return bestPlayerBounds ?: largestSurfaceBounds
+    }
+
+    private fun hasLargeVisibleSurface(root: AccessibilityNodeInfo): Boolean {
+        val metrics = resources.displayMetrics
+        fun scan(node: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (depth > MAX_NODE_DEPTH) {
+                return false
+            }
+
+            if (node.isVisibleToUser) {
+                val className = node.className?.toString()?.lowercase().orEmpty()
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                if (
+                    isSurfaceOrTextureView(className) &&
+                    bounds.width() > metrics.widthPixels * LARGE_SURFACE_MIN_WIDTH_RATIO &&
+                    bounds.height() > metrics.heightPixels * LARGE_SURFACE_MIN_HEIGHT_RATIO
+                ) {
+                    return true
+                }
+            }
+
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                if (scan(child, depth + 1)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        return scan(root, 0)
+    }
+
+    private fun hasLargeCenteredPlayerBounds(root: AccessibilityNodeInfo): Boolean {
+        val metrics = resources.displayMetrics
+        fun scan(node: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (depth > MAX_NODE_DEPTH) {
+                return false
+            }
+
+            if (node.isVisibleToUser) {
+                val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+                val className = node.className?.toString()?.lowercase().orEmpty()
+                val isPlayerNode = CENTERED_PLAYER_MARKERS.any {
+                    viewId.contains(it) || className.contains(it)
+                }
+                if (isPlayerNode) {
+                    val bounds = Rect()
+                    node.getBoundsInScreen(bounds)
+                    val centeredX = kotlin.math.abs(bounds.centerX() - metrics.widthPixels / 2f)
+                    val centeredY = kotlin.math.abs(bounds.centerY() - metrics.heightPixels / 2f)
+                    if (
+                        bounds.width() >= metrics.widthPixels * PLAYER_MIN_WIDTH_RATIO &&
+                        bounds.height() >= metrics.heightPixels * PLAYER_MIN_HEIGHT_RATIO &&
+                        centeredX <= metrics.widthPixels * CENTER_TOLERANCE_RATIO &&
+                        centeredY <= metrics.heightPixels * CENTER_TOLERANCE_RATIO
+                    ) {
+                        return true
+                    }
+                }
+            }
+
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                if (scan(child, depth + 1)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        return scan(root, 0)
+    }
+
+    private fun isSurfaceOrTextureView(className: String): Boolean =
+        "surfaceview" in className || "textureview" in className
 
     private fun containsAnyMarker(
         node: AccessibilityNodeInfo,
@@ -132,7 +266,13 @@ class SwipeAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "SwipeAccessibilityService"
         private const val MAX_NODE_DEPTH = 25
-        private const val TAP_DURATION_MS = 50L
+        private const val TAP_DURATION_MS = 40L
+        private const val TAP_DELAY_MS = 90L
+        private const val PLAYER_MIN_WIDTH_RATIO = 0.35f
+        private const val PLAYER_MIN_HEIGHT_RATIO = 0.20f
+        private const val LARGE_SURFACE_MIN_WIDTH_RATIO = 0.40f
+        private const val LARGE_SURFACE_MIN_HEIGHT_RATIO = 0.25f
+        private const val CENTER_TOLERANCE_RATIO = 0.25f
         private val SHORT_FORM_PACKAGES = setOf(
             "com.google.android.youtube",
             "com.instagram.android",
@@ -158,11 +298,24 @@ class SwipeAccessibilityService : AccessibilityService() {
         private val LONG_FORM_MARKERS = setOf(
             "watch_player",
             "player_controls",
-            "video_view",
+            "player_view",
             "surfaceview",
             "textureview",
-            "player_view"
+            "video_view",
+            "player_fragment",
+            "watch_fragment",
+            "media_controller"
         )
+        private val PLAYER_BOUNDS_MARKERS = setOf(
+            "player_view",
+            "watch_player",
+            "surfaceview",
+            "textureview",
+            "video_view",
+            "player_controls",
+            "player_fragment"
+        )
+        private val CENTERED_PLAYER_MARKERS = LONG_FORM_MARKERS + setOf("player", "video")
 
         var instance: SwipeAccessibilityService? = null
             private set
