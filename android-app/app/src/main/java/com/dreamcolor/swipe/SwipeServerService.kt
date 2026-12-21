@@ -108,15 +108,40 @@ class SwipeServerService : Service() {
         val method = requestParts.getOrNull(0).orEmpty()
         val path = requestParts.getOrNull(1).orEmpty()
         Log.i(TAG, "Received request path: $path")
-        if (method == "GET") {
+        val responseBody = if (method == "GET") {
             when (path) {
-                "/next" -> SwipeAccessibilityService.instance?.swipeUp()
-                "/back" -> SwipeAccessibilityService.instance?.swipeDown()
+                "/next" -> {
+                    SwipeAccessibilityService.instance?.swipeUp()
+                    "OK"
+                }
+                "/back" -> {
+                    SwipeAccessibilityService.instance?.swipeDown()
+                    "OK"
+                }
+                "/seek?amount=10" -> {
+                    SwipeAccessibilityService.instance?.doubleTapSeek(forward = true)
+                    "OK"
+                }
+                "/seek?amount=-10" -> {
+                    SwipeAccessibilityService.instance?.doubleTapSeek(forward = false)
+                    "OK"
+                }
+                "/ping" -> SwipeAccessibilityService.instance?.statusText()
+                    ?: "OK shortForm=false longForm=false pkg=unknown"
+                else -> "OK"
             }
+        } else {
+            "OK"
         }
 
+        val body = responseBody.toByteArray(Charsets.UTF_8)
+        val responseHeaders = "HTTP/1.1 200 OK\r\n" +
+            "Content-Length: ${body.size}\r\n" +
+            "Connection: close\r\n" +
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n"
         client.getOutputStream().apply {
-            write(RESPONSE.toByteArray(Charsets.UTF_8))
+            write(responseHeaders.toByteArray(Charsets.UTF_8))
+            write(body)
             flush()
         }
     }
@@ -126,7 +151,5 @@ class SwipeServerService : Service() {
         private const val CHANNEL_ID = "swipe_server"
         private const val NOTIFICATION_ID = 1
         private const val PORT = 8080
-        private const val RESPONSE =
-            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"
     }
 }
