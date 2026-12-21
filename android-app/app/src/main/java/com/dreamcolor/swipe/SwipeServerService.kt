@@ -1,0 +1,132 @@
+package com.dreamcolor.swipe
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.ServerSocket
+import java.net.Socket
+
+class SwipeServerService : Service() {
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+
+    @Volatile
+    private var stopping = false
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText("Swipe command listener is running on port 8080")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setOngoing(true)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+
+        Thread(::serveRequests, "SwipeServer").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
+        START_STICKY
+
+    override fun onDestroy() {
+        stopping = true
+        try {
+            serverSocket?.close()
+        } catch (exception: Exception) {
+            Log.e(TAG, "Failed to close the swipe server socket", exception)
+        }
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Swipe listener",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(channel)
+        }
+    }
+
+    private fun serveRequests() {
+        try {
+            ServerSocket(PORT).use { socket ->
+                serverSocket = socket
+                while (!stopping) {
+                    try {
+                        socket.accept().use(::handleClient)
+                    } catch (exception: Exception) {
+                        if (!stopping) {
+                            Log.e(TAG, "Failed to handle swipe server connection", exception)
+                        }
+                    }
+                }
+            }
+        } catch (exception: Exception) {
+            if (!stopping) {
+                Log.e(TAG, "Failed to start swipe server on port $PORT", exception)
+                stopSelf()
+            }
+        } finally {
+            serverSocket = null
+        }
+    }
+
+    private fun handleClient(client: Socket) {
+        val requestLine = BufferedReader(InputStreamReader(client.getInputStream())).readLine()
+        if (requestLine == null) {
+            return
+        }
+
+        val requestParts = requestLine.split(' ', limit = 3)
+        val method = requestParts.getOrNull(0).orEmpty()
+        val path = requestParts.getOrNull(1).orEmpty()
+        Log.i(TAG, "Received request path: $path")
+        if (method == "GET") {
+            when (path) {
+                "/next" -> SwipeAccessibilityService.instance?.swipeUp()
+                "/back" -> SwipeAccessibilityService.instance?.swipeDown()
+            }
+        }
+
+        client.getOutputStream().apply {
+            write(RESPONSE.toByteArray(Charsets.UTF_8))
+            flush()
+        }
+    }
+
+    companion object {
+        private const val TAG = "SwipeServerService"
+        private const val CHANNEL_ID = "swipe_server"
+        private const val NOTIFICATION_ID = 1
+        private const val PORT = 8080
+        private const val RESPONSE =
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"
+    }
+}
