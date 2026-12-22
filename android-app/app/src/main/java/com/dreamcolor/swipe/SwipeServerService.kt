@@ -131,7 +131,8 @@ class SwipeServerService : Service() {
                     }
                 }
                 "/ping" -> SwipeAccessibilityService.instance?.statusText()
-                    ?: "OK shortForm=false longForm=false pkg=unknown playerBounds=none"
+                    ?: "OK shortForm=false longForm=false pkg=unknown " +
+                    "playerBounds=none lastSeek=none method=none completed=false"
                 else -> "OK"
             }
         } else {

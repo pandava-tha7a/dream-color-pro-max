@@ -4,11 +4,41 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.util.concurrent.atomic.AtomicLong
 
 class SwipeAccessibilityService : AccessibilityService() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val seekAttemptCounter = AtomicLong()
+
+    @Volatile
+    private var activeSeekAttemptId = 0L
+
+    private var mediaFallbackAttemptId = -1L
+    private var seekTimeoutRunnable: Runnable? = null
+
+    @Volatile
+    var lastSeekAction = "none"
+        private set
+
+    @Volatile
+    var lastSeekMethod = "none"
+        private set
+
+    @Volatile
+    var lastSeekCompleted = false
+        private set
+
+    @Volatile
+    var lastSeekTime = 0L
+        private set
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -22,6 +52,9 @@ class SwipeAccessibilityService : AccessibilityService() {
         if (instance === this) {
             instance = null
         }
+        activeSeekAttemptId = seekAttemptCounter.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
+        seekTimeoutRunnable = null
         super.onDestroy()
     }
 
@@ -56,12 +89,20 @@ class SwipeAccessibilityService : AccessibilityService() {
         if (packageName !in LONG_FORM_PACKAGES || isShortFormActive()) {
             return false
         }
-        return containsAnyMarker(root, LONG_FORM_MARKERS) ||
-            hasLargeVisibleSurface(root) ||
+        return containsLongFormMarker(root) ||
+            hasLargeVisiblePlayerClass(root) ||
             hasLargeCenteredPlayerBounds(root)
     }
 
+    @Synchronized
     fun doubleTapSeek(forward: Boolean): Boolean {
+        val attemptId = seekAttemptCounter.incrementAndGet()
+        activeSeekAttemptId = attemptId
+        lastSeekAction = if (forward) "forward" else "backward"
+        lastSeekMethod = "none"
+        lastSeekCompleted = false
+        lastSeekTime = System.currentTimeMillis()
+
         if (!isLongFormVideoActive()) {
             Log.i(TAG, "IGNORED seek: not in long-form player")
             return false
@@ -69,14 +110,22 @@ class SwipeAccessibilityService : AccessibilityService() {
 
         val metrics = resources.displayMetrics
         val bounds = findPlayerBounds()
-            ?: Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
-        val x = bounds.left + bounds.width() * if (forward) 0.82f else 0.18f
-        val y = bounds.top + bounds.height() * 0.5f
-        val gesture = GestureDescription.Builder()
-            .addStroke(createTapStroke(x, y, startTime = 0))
-            .addStroke(createTapStroke(x, y, startTime = TAP_DURATION_MS + TAP_DELAY_MS))
-            .build()
-        return dispatchGesture(gesture, null, null)
+            ?: Rect(
+                0,
+                (metrics.heightPixels * FALLBACK_TOP_RATIO).toInt(),
+                metrics.widthPixels,
+                (metrics.heightPixels * FALLBACK_BOTTOM_RATIO).toInt()
+            )
+        val x = bounds.left +
+            (bounds.width() * if (forward) FORWARD_SEEK_RATIO else BACKWARD_SEEK_RATIO).toInt()
+        val y = bounds.centerY()
+        val posted = mainHandler.post {
+            dispatchSeekTap(attemptId, forward, x.toFloat(), y.toFloat(), isSecondTap = false)
+        }
+        if (!posted) {
+            Log.e(TAG, "Unable to schedule seek gesture on the main thread")
+        }
+        return posted
     }
 
     fun statusText(): String {
@@ -86,7 +135,8 @@ class SwipeAccessibilityService : AccessibilityService() {
         } ?: "none"
         return "OK shortForm=${isShortFormActive()} " +
             "longForm=${isLongFormVideoActive()} pkg=$packageName " +
-            "playerBounds=$playerBounds"
+            "playerBounds=$playerBounds lastSeek=$lastSeekAction " +
+            "method=$lastSeekMethod completed=$lastSeekCompleted"
     }
 
     private fun dispatchSwipe(startAtBottom: Boolean) {
@@ -104,21 +154,138 @@ class SwipeAccessibilityService : AccessibilityService() {
         dispatchGesture(gesture, null, null)
     }
 
-    private fun createTapStroke(x: Float, y: Float, startTime: Long) =
-        GestureDescription.StrokeDescription(
-            Path().apply {
-                moveTo(x, y)
-                lineTo(x, y)
-            },
-            startTime,
-            TAP_DURATION_MS
-        )
+    private fun dispatchSeekTap(
+        attemptId: Long,
+        forward: Boolean,
+        x: Float,
+        y: Float,
+        isSecondTap: Boolean
+    ) {
+        if (!isSeekPending(attemptId)) {
+            return
+        }
+
+        if (!isSecondTap) {
+            seekTimeoutRunnable?.let(mainHandler::removeCallbacks)
+            val timeout = Runnable {
+                if (isSeekPending(attemptId)) {
+                    Log.w(TAG, "Double-tap seek did not complete before timeout")
+                    dispatchMediaKeyFallback(attemptId, forward)
+                }
+            }
+            seekTimeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, SEEK_TIMEOUT_MS)
+        }
+
+        val gesture = GestureDescription.Builder()
+            .addStroke(
+                GestureDescription.StrokeDescription(
+                    Path().apply {
+                        moveTo(x, y)
+                        lineTo(x, y)
+                    },
+                    0L,
+                    TAP_DURATION_MS
+                )
+            )
+            .build()
+        val callback = object : GestureDescription.GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription) {
+                if (!isSeekPending(attemptId)) {
+                    return
+                }
+                if (isSecondTap) {
+                    completeDoubleTapSeek(attemptId)
+                } else {
+                    val posted = mainHandler.postDelayed({
+                        if (isSeekPending(attemptId)) {
+                            dispatchSeekTap(attemptId, forward, x, y, isSecondTap = true)
+                        }
+                    }, TAP_GAP_MS)
+                    if (!posted && isSeekPending(attemptId)) {
+                        dispatchMediaKeyFallback(attemptId, forward)
+                    }
+                }
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription) {
+                if (isSeekPending(attemptId)) {
+                    Log.w(TAG, "Double-tap seek gesture was cancelled")
+                    dispatchMediaKeyFallback(attemptId, forward)
+                }
+            }
+        }
+
+        try {
+            val accepted = dispatchGesture(gesture, callback, mainHandler)
+            if (!accepted && isSeekPending(attemptId)) {
+                Log.w(TAG, "Double-tap seek gesture was rejected")
+                dispatchMediaKeyFallback(attemptId, forward)
+            }
+        } catch (exception: Exception) {
+            Log.e(TAG, "Unable to dispatch double-tap seek gesture", exception)
+            dispatchMediaKeyFallback(attemptId, forward)
+        }
+    }
+
+    private fun completeDoubleTapSeek(attemptId: Long) {
+        if (!isSeekPending(attemptId)) {
+            return
+        }
+        seekTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        seekTimeoutRunnable = null
+        lastSeekMethod = "doubleTap"
+        lastSeekCompleted = true
+        lastSeekTime = System.currentTimeMillis()
+    }
+
+    private fun dispatchMediaKeyFallback(attemptId: Long, forward: Boolean) {
+        if (!isSeekPending(attemptId)) {
+            return
+        }
+        mediaFallbackAttemptId = attemptId
+        seekTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        seekTimeoutRunnable = null
+        lastSeekMethod = "mediaKey"
+        val keyCode = if (forward) {
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+        } else {
+            KeyEvent.KEYCODE_MEDIA_REWIND
+        }
+        var dispatchFailed = false
+        try {
+            val audioManager = getSystemService(AudioManager::class.java)
+                ?: throw IllegalStateException("AudioManager is unavailable")
+            try {
+                audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            } catch (exception: Exception) {
+                dispatchFailed = true
+                Log.e(TAG, "Unable to dispatch media key down event", exception)
+            }
+            try {
+                audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            } catch (exception: Exception) {
+                dispatchFailed = true
+                Log.e(TAG, "Unable to dispatch media key up event", exception)
+            }
+        } catch (exception: Exception) {
+            dispatchFailed = true
+            Log.e(TAG, "Unable to access AudioManager for seek fallback", exception)
+        }
+        lastSeekCompleted = !dispatchFailed
+        lastSeekTime = System.currentTimeMillis()
+    }
+
+    private fun isSeekPending(attemptId: Long): Boolean =
+        activeSeekAttemptId == attemptId &&
+            mediaFallbackAttemptId != attemptId &&
+            !lastSeekCompleted
 
     private fun findPlayerBounds(): Rect? {
         val root = getActiveRoot() ?: return null
         val metrics = resources.displayMetrics
-        var bestPlayerBounds: Rect? = null
-        var largestSurfaceBounds: Rect? = null
+        var bestNamedPlayerBounds: Rect? = null
+        var largestFallbackPlayerBounds: Rect? = null
 
         fun scan(node: AccessibilityNodeInfo, depth: Int) {
             if (depth > MAX_NODE_DEPTH) {
@@ -130,26 +297,30 @@ class SwipeAccessibilityService : AccessibilityService() {
                 val className = node.className?.toString()?.lowercase().orEmpty()
                 val bounds = Rect()
                 node.getBoundsInScreen(bounds)
-                val isPlayerNode = PLAYER_BOUNDS_MARKERS.any {
+                val isNamedPlayerNode = PLAYER_BOUNDS_MARKERS.any {
                     viewId.contains(it) || className.contains(it)
-                }
-
-                if (
-                    isPlayerNode &&
+                } || PLAYER_BOUNDS_VIEW_ID_MARKERS.any { viewId.contains(it) }
+                val meetsMinimumSize =
                     bounds.width() >= metrics.widthPixels * PLAYER_MIN_WIDTH_RATIO &&
-                    bounds.height() >= metrics.heightPixels * PLAYER_MIN_HEIGHT_RATIO &&
-                    (bestPlayerBounds == null || bounds.width() * bounds.height() >
-                        bestPlayerBounds!!.width() * bestPlayerBounds!!.height())
+                        bounds.height() >= metrics.heightPixels * PLAYER_MIN_HEIGHT_RATIO
+
+                if (
+                    isNamedPlayerNode &&
+                    meetsMinimumSize &&
+                    (bestNamedPlayerBounds == null || bounds.width() * bounds.height() >
+                        bestNamedPlayerBounds!!.width() * bestNamedPlayerBounds!!.height())
                 ) {
-                    bestPlayerBounds = Rect(bounds)
+                    bestNamedPlayerBounds = Rect(bounds)
                 }
 
                 if (
-                    isSurfaceOrTextureView(className) &&
-                    (largestSurfaceBounds == null || bounds.width() * bounds.height() >
-                        largestSurfaceBounds!!.width() * largestSurfaceBounds!!.height())
+                    PLAYER_VIEW_CLASSES.contains(className) &&
+                    meetsMinimumSize &&
+                    (largestFallbackPlayerBounds == null || bounds.width() * bounds.height() >
+                        largestFallbackPlayerBounds!!.width() *
+                        largestFallbackPlayerBounds!!.height())
                 ) {
-                    largestSurfaceBounds = Rect(bounds)
+                    largestFallbackPlayerBounds = Rect(bounds)
                 }
             }
 
@@ -160,10 +331,10 @@ class SwipeAccessibilityService : AccessibilityService() {
         }
 
         scan(root, 0)
-        return bestPlayerBounds ?: largestSurfaceBounds
+        return bestNamedPlayerBounds ?: largestFallbackPlayerBounds
     }
 
-    private fun hasLargeVisibleSurface(root: AccessibilityNodeInfo): Boolean {
+    private fun hasLargeVisiblePlayerClass(root: AccessibilityNodeInfo): Boolean {
         val metrics = resources.displayMetrics
         fun scan(node: AccessibilityNodeInfo, depth: Int): Boolean {
             if (depth > MAX_NODE_DEPTH) {
@@ -175,9 +346,9 @@ class SwipeAccessibilityService : AccessibilityService() {
                 val bounds = Rect()
                 node.getBoundsInScreen(bounds)
                 if (
-                    isSurfaceOrTextureView(className) &&
-                    bounds.width() > metrics.widthPixels * LARGE_SURFACE_MIN_WIDTH_RATIO &&
-                    bounds.height() > metrics.heightPixels * LARGE_SURFACE_MIN_HEIGHT_RATIO
+                    PLAYER_VIEW_CLASSES.contains(className) &&
+                    bounds.width() >= metrics.widthPixels * PLAYER_MIN_WIDTH_RATIO &&
+                    bounds.height() >= metrics.heightPixels * PLAYER_MIN_HEIGHT_RATIO
                 ) {
                     return true
                 }
@@ -236,8 +407,31 @@ class SwipeAccessibilityService : AccessibilityService() {
         return scan(root, 0)
     }
 
-    private fun isSurfaceOrTextureView(className: String): Boolean =
-        "surfaceview" in className || "textureview" in className
+    private fun containsLongFormMarker(
+        node: AccessibilityNodeInfo,
+        depth: Int = 0
+    ): Boolean {
+        if (depth > MAX_NODE_DEPTH) {
+            return false
+        }
+
+        val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+        val className = node.className?.toString()?.lowercase().orEmpty()
+        if (
+            LONG_FORM_MARKERS.any { viewId.contains(it) || className.contains(it) } ||
+            LONG_FORM_VIEW_ID_MARKERS.any { viewId.contains(it) }
+        ) {
+            return true
+        }
+
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            if (containsLongFormMarker(child, depth + 1)) {
+                return true
+            }
+        }
+        return false
+    }
 
     private fun containsAnyMarker(
         node: AccessibilityNodeInfo,
@@ -267,11 +461,14 @@ class SwipeAccessibilityService : AccessibilityService() {
         private const val TAG = "SwipeAccessibilityService"
         private const val MAX_NODE_DEPTH = 25
         private const val TAP_DURATION_MS = 40L
-        private const val TAP_DELAY_MS = 90L
+        private const val TAP_GAP_MS = 90L
+        private const val SEEK_TIMEOUT_MS = 400L
+        private const val FORWARD_SEEK_RATIO = 0.72
+        private const val BACKWARD_SEEK_RATIO = 0.28
+        private const val FALLBACK_TOP_RATIO = 0.25
+        private const val FALLBACK_BOTTOM_RATIO = 0.75
         private const val PLAYER_MIN_WIDTH_RATIO = 0.35f
         private const val PLAYER_MIN_HEIGHT_RATIO = 0.20f
-        private const val LARGE_SURFACE_MIN_WIDTH_RATIO = 0.40f
-        private const val LARGE_SURFACE_MIN_HEIGHT_RATIO = 0.25f
         private const val CENTER_TOLERANCE_RATIO = 0.25f
         private val SHORT_FORM_PACKAGES = setOf(
             "com.google.android.youtube",
@@ -283,7 +480,11 @@ class SwipeAccessibilityService : AccessibilityService() {
             "com.google.android.youtube",
             "com.instagram.android",
             "com.zhiliaoapp.musically",
-            "com.ss.android.ugc.trill"
+            "com.ss.android.ugc.trill",
+            "in.startv.hotstar",
+            "com.jio.media.jiobeats",
+            "com.jiostar.android",
+            "com.hotstar.android"
         )
         private val SHORT_FORM_MARKERS = setOf(
             "reel",
@@ -299,8 +500,6 @@ class SwipeAccessibilityService : AccessibilityService() {
             "watch_player",
             "player_controls",
             "player_view",
-            "surfaceview",
-            "textureview",
             "video_view",
             "player_fragment",
             "watch_fragment",
@@ -309,13 +508,21 @@ class SwipeAccessibilityService : AccessibilityService() {
         private val PLAYER_BOUNDS_MARKERS = setOf(
             "player_view",
             "watch_player",
-            "surfaceview",
-            "textureview",
             "video_view",
             "player_controls",
             "player_fragment"
         )
-        private val CENTERED_PLAYER_MARKERS = LONG_FORM_MARKERS + setOf("player", "video")
+        private val LONG_FORM_VIEW_ID_MARKERS = setOf("surfaceview", "textureview")
+        private val PLAYER_BOUNDS_VIEW_ID_MARKERS = LONG_FORM_VIEW_ID_MARKERS
+        private val PLAYER_VIEW_CLASSES = setOf(
+            "android.view.surfaceview",
+            "android.view.textureview",
+            "androidx.media3.ui.playerview",
+            "com.google.android.exoplayer2.ui.playerview",
+            "android.widget.videoview"
+        )
+        private val CENTERED_PLAYER_MARKERS =
+            LONG_FORM_MARKERS + LONG_FORM_VIEW_ID_MARKERS + setOf("player", "video")
 
         var instance: SwipeAccessibilityService? = null
             private set
