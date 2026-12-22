@@ -7,6 +7,16 @@ android {
     namespace = "com.dreamcolor.swipe"
     compileSdk = 34
 
+    signingConfigs {
+        create("persistent") {
+            storeFile = rootProject.file("signing.p12")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+            storeType = "pkcs12"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -22,5 +32,11 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
+    }
+
+    buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("persistent")
+        }
     }
 }

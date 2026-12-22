@@ -1,0 +1,10 @@
+/android-app/.gradle/
+/android-app/app/build/
+
+# Keep signing credentials out of the repository.
+*.b64
+*.jks
+*.keystore
+*.key
+*.p12
+*.pem
