@@ -189,7 +189,7 @@ class SwipeAccessibilityService : AccessibilityService() {
                 )
             )
             .build()
-        val callback = object : GestureDescription.GestureResultCallback() {
+        val callback = object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription) {
                 if (!isSeekPending(attemptId)) {
                     return
