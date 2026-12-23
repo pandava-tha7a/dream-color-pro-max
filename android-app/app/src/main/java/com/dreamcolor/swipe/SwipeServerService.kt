@@ -99,55 +99,66 @@ class SwipeServerService : Service() {
     }
 
     private fun handleClient(client: Socket) {
-        val requestLine = BufferedReader(InputStreamReader(client.getInputStream())).readLine()
-        if (requestLine == null) {
-            return
-        }
+        try {
+            val requestLine = BufferedReader(InputStreamReader(client.getInputStream())).readLine()
+            if (requestLine == null) {
+                return
+            }
 
-        val requestParts = requestLine.split(' ', limit = 3)
-        val method = requestParts.getOrNull(0).orEmpty()
-        val path = requestParts.getOrNull(1).orEmpty()
-        Log.i(TAG, "Received request path: $path")
-        var statusLine = "HTTP/1.1 200 OK"
-        val responseBody = if (method == "GET") {
-            when (path.substringBefore('?')) {
-                "/next" -> {
-                    SwipeAccessibilityService.instance?.swipeUp()
-                    "OK"
-                }
-                "/back" -> {
-                    SwipeAccessibilityService.instance?.swipeDown()
-                    "OK"
-                }
-                "/seek" -> {
-                    val amount = parseIntQueryParameter(path, "amount")
-                    if (amount == null || amount == 0) {
-                        statusLine = "HTTP/1.1 400 Bad Request"
-                        Log.w(TAG, "Invalid seek amount in request path: $path")
-                        "Invalid seek amount"
-                    } else {
-                        SwipeAccessibilityService.instance?.doubleTapSeek(amount > 0)
+            val requestParts = requestLine.split(' ', limit = 3)
+            val method = requestParts.getOrNull(0).orEmpty()
+            val path = requestParts.getOrNull(1).orEmpty()
+            Log.i(TAG, "Received request path: $path")
+            var statusLine = "HTTP/1.1 200 OK"
+            val responseBody = if (method == "GET") {
+                when (path.substringBefore('?')) {
+                    "/next" -> {
+                        SwipeAccessibilityService.instance?.swipeUp()
                         "OK"
                     }
+                    "/back" -> {
+                        SwipeAccessibilityService.instance?.swipeDown()
+                        "OK"
+                    }
+                    "/seek" -> {
+                        val amount = parseIntQueryParameter(path, "amount")
+                        if (amount == null || amount == 0) {
+                            statusLine = "HTTP/1.1 400 Bad Request"
+                            Log.w(TAG, "Invalid seek amount in request path: $path")
+                            "Invalid seek amount"
+                        } else {
+                            SwipeAccessibilityService.instance?.doubleTapSeek(amount > 0)
+                            "OK"
+                        }
+                    }
+                    "/skip" -> "OK"
+                    "/ping" -> SwipeAccessibilityService.instance?.statusText()
+                        ?: "OK shortForm=false longForm=false pkg=unknown " +
+                        "playerBounds=none lastSeek=none method=none completed=false"
+                    else -> "OK"
                 }
-                "/ping" -> SwipeAccessibilityService.instance?.statusText()
-                    ?: "OK shortForm=false longForm=false pkg=unknown " +
-                    "playerBounds=none lastSeek=none method=none completed=false"
-                else -> "OK"
+            } else {
+                "OK"
             }
-        } else {
-            "OK"
-        }
 
-        val body = responseBody.toByteArray(Charsets.UTF_8)
-        val responseHeaders = "$statusLine\r\n" +
-            "Content-Length: ${body.size}\r\n" +
-            "Connection: close\r\n" +
-            "Content-Type: text/plain; charset=utf-8\r\n\r\n"
-        client.getOutputStream().apply {
-            write(responseHeaders.toByteArray(Charsets.UTF_8))
-            write(body)
-            flush()
+            val body = responseBody.toByteArray(Charsets.UTF_8)
+            val responseHeaders = "$statusLine\r\n" +
+                "Content-Length: ${body.size}\r\n" +
+                "Connection: close\r\n" +
+                "Content-Type: text/plain; charset=utf-8\r\n\r\n"
+            client.getOutputStream().apply {
+                write(responseHeaders.toByteArray(Charsets.UTF_8))
+                write(body)
+                flush()
+            }
+        } catch (exception: Exception) {
+            Log.e(TAG, "Failed to handle swipe server request", exception)
+        } finally {
+            try {
+                client.close()
+            } catch (exception: Exception) {
+                Log.e(TAG, "Failed to close swipe server client socket", exception)
+            }
         }
     }
 
