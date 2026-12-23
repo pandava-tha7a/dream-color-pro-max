@@ -88,7 +88,7 @@ class MainActivity : Activity() {
             val service = SwipeAccessibilityService.instance
             if (service == null) {
                 seekTestStatus.text = "Seek unavailable: enable the accessibility service."
-            } else if (!service.doubleTapSeek(forward = true)) {
+            } else if (!service.doubleTapSeek(true)) {
                 seekTestStatus.text = "Seek unavailable: could not schedule the test."
             } else {
                 refreshSeekStatus()
@@ -98,7 +98,7 @@ class MainActivity : Activity() {
             val service = SwipeAccessibilityService.instance
             if (service == null) {
                 seekTestStatus.text = "Seek unavailable: enable the accessibility service."
-            } else if (!service.doubleTapSeek(forward = false)) {
+            } else if (!service.doubleTapSeek(false)) {
                 seekTestStatus.text = "Seek unavailable: could not schedule the test."
             } else {
                 refreshSeekStatus()
@@ -138,9 +138,10 @@ class MainActivity : Activity() {
         seekTestStatus.text = if (service == null) {
             "Seek status: accessibility service unavailable"
         } else {
-            "Last seek: ${service.lastSeekAction} · method=${service.lastSeekMethod} " +
-                "· completed=${service.lastSeekCompleted} · reason=${service.lastSeekReason} " +
-                "· longForm=${service.isLongFormVideoActive()}"
+            "longForm=${service.isLongFormVideoActive()} " +
+                "· playerBounds=${service.playerBoundsText()} " +
+                "· lastSeek=${service.lastSeekAction} · method=${service.lastSeekMethod} " +
+                "· completed=${service.lastSeekCompleted} · reason=${service.lastSeekReason}"
         }
     }
 

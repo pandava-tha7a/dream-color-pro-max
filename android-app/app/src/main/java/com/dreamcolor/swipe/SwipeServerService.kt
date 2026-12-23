@@ -11,18 +11,12 @@ import android.os.IBinder
 import android.util.Log
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.net.URLDecoder
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
 class SwipeServerService : Service() {
-    @Volatile
-    private var seekRequestCount = 0
-
-    @Volatile
-    private var lastSeekRawPath = "none"
-
     @Volatile
     private var serverSocket: ServerSocket? = null
 
@@ -129,8 +123,6 @@ class SwipeServerService : Service() {
                         "OK"
                     }
                     "/seek" -> {
-                        seekRequestCount++
-                        lastSeekRawPath = path
                         val amount = parseIntQueryParameter(path, "amount")
                         if (amount == null || amount == 0) {
                             statusLine = "HTTP/1.1 400 Bad Request"
@@ -147,13 +139,10 @@ class SwipeServerService : Service() {
                         SwipeAccessibilityService.instance?.triggerAutoSkipNow()
                         "OK"
                     }
-                    "/ping" -> {
-                        val status = SwipeAccessibilityService.instance?.statusText()
-                            ?: "OK shortForm=false longForm=false pkg=unknown " +
-                            "playerBounds=none lastSeek=none steps=0 method=none " +
-                            "completed=false reason=service_unavailable autoSkips=0"
-                        "$status seekReqs=$seekRequestCount lastSeekRawPath=$lastSeekRawPath"
-                    }
+                    "/ping" -> SwipeAccessibilityService.instance?.statusText()
+                        ?: "OK shortForm=false longForm=false pkg=unknown " +
+                        "playerBounds=none lastSeek=none steps=0 method=none " +
+                        "completed=false reason=service_unavailable autoSkips=0"
                     else -> "OK"
                 }
             } else {
