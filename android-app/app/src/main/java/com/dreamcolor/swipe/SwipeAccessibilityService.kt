@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
@@ -22,6 +23,19 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     private var mediaFallbackAttemptId = -1L
     private var seekTimeoutRunnable: Runnable? = null
+    private var seekCompletionCallback: (() -> Unit)? = null
+
+    @Volatile
+    private var autoSkipEnabled = true
+
+    @Volatile
+    var autoSkipCount = 0
+        private set
+
+    @Volatile
+    private var lastAutoSkipTime = 0L
+
+    private var lastSkipScanTime = 0L
 
     @Volatile
     var lastSeekAction = "none"
@@ -44,7 +58,14 @@ class SwipeAccessibilityService : AccessibilityService() {
         instance = this
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (
+            autoSkipEnabled &&
+            event?.packageName?.toString() == YOUTUBE_PACKAGE
+        ) {
+            scanForSkip(force = false)
+        }
+    }
 
     override fun onInterrupt() = Unit
 
@@ -55,6 +76,7 @@ class SwipeAccessibilityService : AccessibilityService() {
         activeSeekAttemptId = seekAttemptCounter.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
         seekTimeoutRunnable = null
+        seekCompletionCallback = null
         super.onDestroy()
     }
 
@@ -95,9 +117,47 @@ class SwipeAccessibilityService : AccessibilityService() {
     }
 
     @Synchronized
-    fun doubleTapSeek(forward: Boolean): Boolean {
+    fun doubleTapSeek(forward: Boolean): Boolean =
+        startDoubleTapSeek(forward, onCompleted = null)
+
+    fun doubleTapSeekSteps(forward: Boolean, steps: Int) {
+        val stepCount = maxOf(1, steps)
+        var completedSteps = 0
+
+        fun dispatchNextStep() {
+            if (completedSteps >= stepCount) {
+                return
+            }
+            val accepted = startDoubleTapSeek(forward) {
+                completedSteps++
+                if (completedSteps < stepCount) {
+                    val posted = mainHandler.postDelayed(
+                        { dispatchNextStep() },
+                        SEEK_STEP_DELAY_MS
+                    )
+                    if (!posted) {
+                        Log.e(TAG, "Unable to schedule the next multi-step seek")
+                    }
+                }
+            }
+            if (!accepted) {
+                completedSteps = stepCount
+            }
+        }
+
+        if (!mainHandler.post { dispatchNextStep() }) {
+            Log.e(TAG, "Unable to schedule multi-step seek")
+        }
+    }
+
+    @Synchronized
+    private fun startDoubleTapSeek(
+        forward: Boolean,
+        onCompleted: (() -> Unit)?
+    ): Boolean {
         val attemptId = seekAttemptCounter.incrementAndGet()
         activeSeekAttemptId = attemptId
+        seekCompletionCallback = onCompleted
         lastSeekAction = if (forward) "forward" else "backward"
         lastSeekMethod = "none"
         lastSeekCompleted = false
@@ -105,6 +165,7 @@ class SwipeAccessibilityService : AccessibilityService() {
 
         if (!isLongFormVideoActive()) {
             Log.i(TAG, "IGNORED seek: not in long-form player")
+            seekCompletionCallback = null
             return false
         }
 
@@ -124,8 +185,18 @@ class SwipeAccessibilityService : AccessibilityService() {
         }
         if (!posted) {
             Log.e(TAG, "Unable to schedule seek gesture on the main thread")
+            seekCompletionCallback = null
         }
         return posted
+    }
+
+    fun triggerAutoSkipNow() {
+        if (!autoSkipEnabled) {
+            return
+        }
+        if (!mainHandler.post { scanForSkip(force = true) }) {
+            Log.e(TAG, "Unable to schedule an immediate YouTube skip scan")
+        }
     }
 
     fun statusText(): String {
@@ -136,7 +207,140 @@ class SwipeAccessibilityService : AccessibilityService() {
         return "OK shortForm=${isShortFormActive()} " +
             "longForm=${isLongFormVideoActive()} pkg=$packageName " +
             "playerBounds=$playerBounds lastSeek=$lastSeekAction " +
-            "method=$lastSeekMethod completed=$lastSeekCompleted"
+            "method=$lastSeekMethod completed=$lastSeekCompleted autoSkips=$autoSkipCount"
+    }
+
+    private fun scanForSkip(force: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        if (
+            !force &&
+            lastSkipScanTime > 0L &&
+            now - lastSkipScanTime < SKIP_SCAN_INTERVAL_MS
+        ) {
+            return
+        }
+        lastSkipScanTime = now
+        if (lastAutoSkipTime > 0L && now - lastAutoSkipTime < AUTO_SKIP_COOLDOWN_MS) {
+            return
+        }
+
+        val root = getActiveRoot() ?: return
+        if (root.packageName?.toString() != YOUTUBE_PACKAGE) {
+            return
+        }
+        findAndClickSkip(root, 0)
+    }
+
+    private fun findAndClickSkip(node: AccessibilityNodeInfo, depth: Int): Boolean {
+        if (depth > MAX_NODE_DEPTH) {
+            return false
+        }
+
+        if (node.isVisibleToUser && matchesSkipNode(node)) {
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                val clickableNode = findClickableSkipAncestor(node)
+                if (clickableNode != null) {
+                    try {
+                        if (clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                            recordAutoSkip()
+                            return true
+                        }
+                    } catch (exception: Exception) {
+                        Log.e(TAG, "Unable to click YouTube skip node", exception)
+                    }
+                }
+
+                if (dispatchSkipTap(bounds)) {
+                    recordAutoSkip()
+                    return true
+                }
+            }
+        }
+
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            if (findAndClickSkip(child, depth + 1)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun findClickableSkipAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var candidate: AccessibilityNodeInfo? = node
+        repeat(MAX_CLICK_ANCESTOR_DEPTH) {
+            val current = candidate ?: return null
+            val bounds = Rect()
+            current.getBoundsInScreen(bounds)
+            if (
+                current.isVisibleToUser &&
+                current.isClickable &&
+                bounds.width() > 0 &&
+                bounds.height() > 0
+            ) {
+                return current
+            }
+            candidate = current.parent
+        }
+        return null
+    }
+
+    private fun matchesSkipNode(node: AccessibilityNodeInfo): Boolean {
+        val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+        if (viewId.contains("skip_ad") || viewId.contains("skip_button")) {
+            return true
+        }
+
+        return listOf(node.text?.toString(), node.contentDescription?.toString())
+            .filterNotNull()
+            .any { value ->
+                val normalized = value.trim().replace(WHITESPACE_REGEX, " ")
+                SKIP_LABEL_REGEX.matches(normalized) ||
+                    normalized.contains("skip ad", ignoreCase = true) ||
+                    normalized.contains("skip ads", ignoreCase = true) ||
+                    normalized.contains("skip video", ignoreCase = true)
+            }
+    }
+
+    private fun dispatchSkipTap(bounds: Rect): Boolean {
+        val x = bounds.exactCenterX()
+        val y = bounds.exactCenterY()
+        val gesture = GestureDescription.Builder()
+            .addStroke(
+                GestureDescription.StrokeDescription(
+                    Path().apply {
+                        moveTo(x, y)
+                        lineTo(x, y)
+                    },
+                    0L,
+                    TAP_DURATION_MS
+                )
+            )
+            .build()
+        return try {
+            dispatchGesture(
+                gesture,
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription) = Unit
+
+                    override fun onCancelled(gestureDescription: GestureDescription) {
+                        Log.w(TAG, "YouTube skip fallback tap was cancelled")
+                    }
+                },
+                mainHandler
+            )
+        } catch (exception: Exception) {
+            Log.e(TAG, "Unable to dispatch YouTube skip tap", exception)
+            false
+        }
+    }
+
+    private fun recordAutoSkip() {
+        lastAutoSkipTime = SystemClock.uptimeMillis()
+        autoSkipCount++
+        Log.i(TAG, "AutoSkip clicked")
     }
 
     private fun dispatchSwipe(startAtBottom: Boolean) {
@@ -237,6 +441,9 @@ class SwipeAccessibilityService : AccessibilityService() {
         lastSeekMethod = "doubleTap"
         lastSeekCompleted = true
         lastSeekTime = System.currentTimeMillis()
+        val callback = seekCompletionCallback
+        seekCompletionCallback = null
+        callback?.invoke()
     }
 
     private fun dispatchMediaKeyFallback(attemptId: Long, forward: Boolean) {
@@ -274,6 +481,9 @@ class SwipeAccessibilityService : AccessibilityService() {
         }
         lastSeekCompleted = !dispatchFailed
         lastSeekTime = System.currentTimeMillis()
+        val callback = seekCompletionCallback
+        seekCompletionCallback = null
+        callback?.invoke()
     }
 
     private fun isSeekPending(attemptId: Long): Boolean =
@@ -463,6 +673,16 @@ class SwipeAccessibilityService : AccessibilityService() {
         private const val TAP_DURATION_MS = 40L
         private const val TAP_GAP_MS = 90L
         private const val SEEK_TIMEOUT_MS = 400L
+        private const val SEEK_STEP_DELAY_MS = 350L
+        private const val SKIP_SCAN_INTERVAL_MS = 350L
+        private const val AUTO_SKIP_COOLDOWN_MS = 1200L
+        private const val MAX_CLICK_ANCESTOR_DEPTH = 8
+        private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
+        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val SKIP_LABEL_REGEX = Regex(
+            "^(skip(?:\\s+ads?)?|skip\\s+in\\s+\\d+\\s*s?|skip\\s+ad\\s+in\\s+\\d+\\s*s?|skip\\s+video)$",
+            RegexOption.IGNORE_CASE
+        )
         private const val FORWARD_SEEK_RATIO = 0.72
         private const val BACKWARD_SEEK_RATIO = 0.28
         private const val FALLBACK_TOP_RATIO = 0.25

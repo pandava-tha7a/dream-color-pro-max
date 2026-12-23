@@ -127,14 +127,23 @@ class SwipeServerService : Service() {
                             Log.w(TAG, "Invalid seek amount in request path: $path")
                             "Invalid seek amount"
                         } else {
-                            SwipeAccessibilityService.instance?.doubleTapSeek(amount > 0)
+                            val steps = maxOf(1, (kotlin.math.abs(amount.toLong()) / 10L).toInt())
+                            val accessibilityService = SwipeAccessibilityService.instance
+                            if (steps == 1) {
+                                accessibilityService?.doubleTapSeek(amount > 0)
+                            } else {
+                                accessibilityService?.doubleTapSeekSteps(amount > 0, steps)
+                            }
                             "OK"
                         }
                     }
-                    "/skip" -> "OK"
+                    "/skip" -> {
+                        SwipeAccessibilityService.instance?.triggerAutoSkipNow()
+                        "OK"
+                    }
                     "/ping" -> SwipeAccessibilityService.instance?.statusText()
                         ?: "OK shortForm=false longForm=false pkg=unknown " +
-                        "playerBounds=none lastSeek=none method=none completed=false"
+                        "playerBounds=none lastSeek=none method=none completed=false autoSkips=0"
                     else -> "OK"
                 }
             } else {
