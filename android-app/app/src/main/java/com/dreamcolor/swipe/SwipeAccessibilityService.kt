@@ -495,7 +495,7 @@ class SwipeAccessibilityService : AccessibilityService() {
             .build()
         val completed = CountDownLatch(1)
         val clicked = AtomicBoolean(false)
-        if (!mainHandler.post {
+        return if (!mainHandler.post {
                 if (seekInProgress) {
                     autoSkipClickInProgress = false
                     completed.countDown()
