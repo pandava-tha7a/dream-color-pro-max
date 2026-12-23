@@ -18,12 +18,26 @@ import java.net.NetworkInterface
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        title = getString(R.string.app_name)
         requestNotificationPermissionIfNeeded()
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 32, 32, 32)
         }
+        val heading = TextView(this).apply {
+            text = "Doom Scroller Pro Max"
+            textSize = 22f
+        }
+        layout.addView(
+            heading,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = 16
+            }
+        )
         val address = TextView(this).apply {
             text = "Wi-Fi IP address: ${findIpv4Address()}:8080"
             textSize = 18f
@@ -53,6 +67,21 @@ class MainActivity : Activity() {
         })
         layout.addView(createButton("Test Swipe Down") {
             SwipeAccessibilityService.instance?.swipeDown()
+        })
+        val autoSkipStatus = TextView(this).apply {
+            text = "Auto-skip test: not run"
+            textSize = 14f
+        }
+        layout.addView(autoSkipStatus)
+        layout.addView(createButton("Test Auto-Skip Now") {
+            val service = SwipeAccessibilityService.instance
+            if (service == null) {
+                autoSkipStatus.text = "Auto-skip unavailable: enable the accessibility service."
+            } else {
+                val clicked = service.triggerAutoSkipNow()
+                val result = if (clicked) "clicked" else service.lastAutoSkipResult
+                autoSkipStatus.text = "Last auto-skip: $result · Total: ${service.autoSkipCount}"
+            }
         })
         setContentView(layout)
     }

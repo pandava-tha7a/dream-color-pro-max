@@ -12,18 +12,23 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class SwipeAccessibilityService : AccessibilityService() {
+    private data class SeekRequest(val forward: Boolean, val steps: Int)
+
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val seekAttemptCounter = AtomicLong()
-
-    @Volatile
-    private var activeSeekAttemptId = 0L
-
-    private var mediaFallbackAttemptId = -1L
+    private var seekInProgress = false
+    private var seekSequenceId = 0L
+    private var seekTapId = 0L
     private var seekTimeoutRunnable: Runnable? = null
-    private var seekCompletionCallback: (() -> Unit)? = null
+    private var totalSeekSteps = 0
+    private var completedSeekSteps = 0
+    private var allSeekStepsSucceeded = true
+    private var seekUsedMediaKey = false
+    private val queuedSeekRequests = ArrayDeque<SeekRequest>()
 
     @Volatile
     private var autoSkipEnabled = true
@@ -38,7 +43,15 @@ class SwipeAccessibilityService : AccessibilityService() {
     private var lastSkipScanTime = 0L
 
     @Volatile
+    var lastAutoSkipResult = "never"
+        private set
+
+    @Volatile
     var lastSeekAction = "none"
+        private set
+
+    @Volatile
+    var lastSeekSteps = 0
         private set
 
     @Volatile
@@ -50,7 +63,7 @@ class SwipeAccessibilityService : AccessibilityService() {
         private set
 
     @Volatile
-    var lastSeekTime = 0L
+    var lastSeekReason = "none"
         private set
 
     override fun onServiceConnected() {
@@ -73,27 +86,37 @@ class SwipeAccessibilityService : AccessibilityService() {
         if (instance === this) {
             instance = null
         }
-        activeSeekAttemptId = seekAttemptCounter.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
         seekTimeoutRunnable = null
-        seekCompletionCallback = null
+        seekInProgress = false
+        queuedSeekRequests.clear()
         super.onDestroy()
     }
 
     fun swipeUp() {
-        if (!isShortFormActive()) {
-            Log.i(TAG, "IGNORED: active screen is not Shorts/Reels")
-            return
+        if (!mainHandler.post {
+                if (!isShortFormActive()) {
+                    Log.i(TAG, "IGNORED: active screen is not Shorts/Reels")
+                } else {
+                    dispatchSwipe(startAtBottom = true)
+                }
+            }
+        ) {
+            Log.e(TAG, "Unable to schedule swipe-up gesture")
         }
-        dispatchSwipe(startAtBottom = true)
     }
 
     fun swipeDown() {
-        if (!isShortFormActive()) {
-            Log.i(TAG, "IGNORED: active screen is not Shorts/Reels")
-            return
+        if (!mainHandler.post {
+                if (!isShortFormActive()) {
+                    Log.i(TAG, "IGNORED: active screen is not Shorts/Reels")
+                } else {
+                    dispatchSwipe(startAtBottom = false)
+                }
+            }
+        ) {
+            Log.e(TAG, "Unable to schedule swipe-down gesture")
         }
-        dispatchSwipe(startAtBottom = false)
     }
 
     private fun getActiveRoot(): AccessibilityNodeInfo? = rootInActiveWindow
@@ -116,87 +139,91 @@ class SwipeAccessibilityService : AccessibilityService() {
             hasLargeCenteredPlayerBounds(root)
     }
 
-    @Synchronized
     fun doubleTapSeek(forward: Boolean): Boolean =
-        startDoubleTapSeek(forward, onCompleted = null)
+        mainHandler.post { enqueueSeek(forward, 1) }
 
     fun doubleTapSeekSteps(forward: Boolean, steps: Int) {
-        val stepCount = maxOf(1, steps)
-        var completedSteps = 0
-
-        fun dispatchNextStep() {
-            if (completedSteps >= stepCount) {
-                return
-            }
-            val accepted = startDoubleTapSeek(forward) {
-                completedSteps++
-                if (completedSteps < stepCount) {
-                    val posted = mainHandler.postDelayed(
-                        { dispatchNextStep() },
-                        SEEK_STEP_DELAY_MS
-                    )
-                    if (!posted) {
-                        Log.e(TAG, "Unable to schedule the next multi-step seek")
-                    }
-                }
-            }
-            if (!accepted) {
-                completedSteps = stepCount
-            }
-        }
-
-        if (!mainHandler.post { dispatchNextStep() }) {
+        if (!mainHandler.post { enqueueSeek(forward, maxOf(1, steps)) }) {
             Log.e(TAG, "Unable to schedule multi-step seek")
         }
     }
 
-    @Synchronized
-    private fun startDoubleTapSeek(
-        forward: Boolean,
-        onCompleted: (() -> Unit)?
-    ): Boolean {
-        val attemptId = seekAttemptCounter.incrementAndGet()
-        activeSeekAttemptId = attemptId
-        seekCompletionCallback = onCompleted
+    private fun enqueueSeek(forward: Boolean, steps: Int) {
+        if (seekInProgress) {
+            queuedSeekRequests.addLast(SeekRequest(forward, steps))
+            return
+        }
+        startSeekSequence(forward, steps)
+    }
+
+    private fun startSeekSequence(forward: Boolean, steps: Int) {
+        seekInProgress = true
+        seekSequenceId++
+        totalSeekSteps = steps
+        completedSeekSteps = 0
+        allSeekStepsSucceeded = true
+        seekUsedMediaKey = false
         lastSeekAction = if (forward) "forward" else "backward"
+        lastSeekSteps = steps
         lastSeekMethod = "none"
         lastSeekCompleted = false
-        lastSeekTime = System.currentTimeMillis()
+        lastSeekReason = "in_progress"
+        dispatchNextSeekStep(seekSequenceId, forward)
+    }
 
+    private fun dispatchNextSeekStep(sequenceId: Long, forward: Boolean) {
+        if (!isSeekSequenceActive(sequenceId)) {
+            return
+        }
         if (!isLongFormVideoActive()) {
             Log.i(TAG, "IGNORED seek: not in long-form player")
-            seekCompletionCallback = null
-            return false
+            lastSeekReason = "not_long_form"
+            allSeekStepsSucceeded = false
+            finishSeekSequence(sequenceId)
+            return
         }
 
         val metrics = resources.displayMetrics
-        val bounds = findPlayerBounds()
-            ?: Rect(
-                0,
-                (metrics.heightPixels * FALLBACK_TOP_RATIO).toInt(),
-                metrics.widthPixels,
-                (metrics.heightPixels * FALLBACK_BOTTOM_RATIO).toInt()
-            )
-        val x = bounds.left +
-            (bounds.width() * if (forward) FORWARD_SEEK_RATIO else BACKWARD_SEEK_RATIO).toInt()
-        val y = bounds.centerY()
-        val posted = mainHandler.post {
-            dispatchSeekTap(attemptId, forward, x.toFloat(), y.toFloat(), isSecondTap = false)
-        }
-        if (!posted) {
-            Log.e(TAG, "Unable to schedule seek gesture on the main thread")
-            seekCompletionCallback = null
-        }
-        return posted
+        val bounds = findPlayerBounds()?.takeIf {
+            it.width() > 0 && it.height() > 0
+        } ?: Rect(
+            0,
+            (metrics.heightPixels * FALLBACK_TOP_RATIO).toInt(),
+            metrics.widthPixels,
+            (metrics.heightPixels * FALLBACK_BOTTOM_RATIO).toInt()
+        )
+        val ratio = if (forward) FORWARD_SEEK_RATIO else BACKWARD_SEEK_RATIO
+        val x = (bounds.left + bounds.width() * ratio)
+            .coerceIn(bounds.left.toFloat(), bounds.right.toFloat())
+        val y = bounds.centerY().toFloat().coerceIn(bounds.top.toFloat(), bounds.bottom.toFloat())
+        dispatchSeekTap(sequenceId, forward, x, y, isSecondTap = false)
     }
 
-    fun triggerAutoSkipNow() {
+    fun triggerAutoSkipNow(): Boolean {
         if (!autoSkipEnabled) {
-            return
+            lastAutoSkipResult = "disabled"
+            return false
         }
-        if (!mainHandler.post { scanForSkip(force = true) }) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return scanForSkip(force = true)
+        }
+
+        val completed = CountDownLatch(1)
+        val result = AtomicBoolean(false)
+        if (!mainHandler.post {
+                result.set(scanForSkip(force = true))
+                completed.countDown()
+            }
+        ) {
             Log.e(TAG, "Unable to schedule an immediate YouTube skip scan")
+            lastAutoSkipResult = "scan_unavailable"
+            return false
         }
+        if (!completed.await(SKIP_TEST_WAIT_MS, TimeUnit.MILLISECONDS)) {
+            lastAutoSkipResult = "scan_timeout"
+            return false
+        }
+        return result.get()
     }
 
     fun statusText(): String {
@@ -207,28 +234,40 @@ class SwipeAccessibilityService : AccessibilityService() {
         return "OK shortForm=${isShortFormActive()} " +
             "longForm=${isLongFormVideoActive()} pkg=$packageName " +
             "playerBounds=$playerBounds lastSeek=$lastSeekAction " +
-            "method=$lastSeekMethod completed=$lastSeekCompleted autoSkips=$autoSkipCount"
+            "steps=$lastSeekSteps method=$lastSeekMethod " +
+            "completed=$lastSeekCompleted reason=$lastSeekReason " +
+            "autoSkips=$autoSkipCount"
     }
 
-    private fun scanForSkip(force: Boolean) {
+    private fun scanForSkip(force: Boolean): Boolean {
         val now = SystemClock.uptimeMillis()
         if (
             !force &&
             lastSkipScanTime > 0L &&
             now - lastSkipScanTime < SKIP_SCAN_INTERVAL_MS
         ) {
-            return
+            return false
         }
         lastSkipScanTime = now
         if (lastAutoSkipTime > 0L && now - lastAutoSkipTime < AUTO_SKIP_COOLDOWN_MS) {
-            return
+            lastAutoSkipResult = "cooldown"
+            return false
         }
 
-        val root = getActiveRoot() ?: return
-        if (root.packageName?.toString() != YOUTUBE_PACKAGE) {
-            return
+        val root = getActiveRoot()
+        if (root == null) {
+            lastAutoSkipResult = "window_unavailable"
+            return false
         }
-        findAndClickSkip(root, 0)
+        if (root.packageName?.toString() != YOUTUBE_PACKAGE) {
+            lastAutoSkipResult = "not_youtube"
+            return false
+        }
+        val clicked = findAndClickSkip(root, 0)
+        if (!clicked) {
+            lastAutoSkipResult = "not_found"
+        }
+        return clicked
     }
 
     private fun findAndClickSkip(node: AccessibilityNodeInfo, depth: Int): Boolean {
@@ -289,7 +328,12 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     private fun matchesSkipNode(node: AccessibilityNodeInfo): Boolean {
         val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-        if (viewId.contains("skip_ad") || viewId.contains("skip_button")) {
+        if (
+            viewId.contains("skip_ad") ||
+            viewId.contains("skip_button") ||
+            viewId.contains("close_ad") ||
+            viewId.contains("close_button")
+        ) {
             return true
         }
 
@@ -298,6 +342,7 @@ class SwipeAccessibilityService : AccessibilityService() {
             .any { value ->
                 val normalized = value.trim().replace(WHITESPACE_REGEX, " ")
                 SKIP_LABEL_REGEX.matches(normalized) ||
+                    CLOSE_LABEL_REGEX.matches(normalized) ||
                     normalized.contains("skip ad", ignoreCase = true) ||
                     normalized.contains("skip ads", ignoreCase = true) ||
                     normalized.contains("skip video", ignoreCase = true)
@@ -340,6 +385,7 @@ class SwipeAccessibilityService : AccessibilityService() {
     private fun recordAutoSkip() {
         lastAutoSkipTime = SystemClock.uptimeMillis()
         autoSkipCount++
+        lastAutoSkipResult = "clicked"
         Log.i(TAG, "AutoSkip clicked")
     }
 
@@ -359,26 +405,34 @@ class SwipeAccessibilityService : AccessibilityService() {
     }
 
     private fun dispatchSeekTap(
-        attemptId: Long,
+        sequenceId: Long,
         forward: Boolean,
         x: Float,
         y: Float,
         isSecondTap: Boolean
     ) {
-        if (!isSeekPending(attemptId)) {
+        if (!isSeekSequenceActive(sequenceId)) {
             return
         }
+        val tapId = ++seekTapId
 
-        if (!isSecondTap) {
-            seekTimeoutRunnable?.let(mainHandler::removeCallbacks)
-            val timeout = Runnable {
-                if (isSeekPending(attemptId)) {
-                    Log.w(TAG, "Double-tap seek did not complete before timeout")
-                    dispatchMediaKeyFallback(attemptId, forward)
+        seekTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        val timeout = Runnable {
+            if (isSeekTapActive(sequenceId, tapId)) {
+                Log.w(TAG, "Seek tap did not complete before timeout")
+                seekTapId++
+                try {
+                    cancelGesture()
+                } catch (exception: Exception) {
+                    Log.e(TAG, "Unable to cancel timed-out seek gesture", exception)
                 }
+                dispatchMediaKeyFallback(sequenceId, forward, "tap_timeout")
             }
-            seekTimeoutRunnable = timeout
-            mainHandler.postDelayed(timeout, SEEK_TIMEOUT_MS)
+        }
+        seekTimeoutRunnable = timeout
+        if (!mainHandler.postDelayed(timeout, SEEK_TIMEOUT_MS)) {
+            dispatchMediaKeyFallback(sequenceId, forward, "timeout_schedule_failed")
+            return
         }
 
         val gesture = GestureDescription.Builder()
@@ -395,65 +449,60 @@ class SwipeAccessibilityService : AccessibilityService() {
             .build()
         val callback = object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription) {
-                if (!isSeekPending(attemptId)) {
+                if (!isSeekTapActive(sequenceId, tapId)) {
                     return
                 }
+                seekTimeoutRunnable?.let(mainHandler::removeCallbacks)
+                seekTimeoutRunnable = null
+                seekTapId++
                 if (isSecondTap) {
-                    completeDoubleTapSeek(attemptId)
+                    completeSeekStep(sequenceId, succeeded = true)
                 } else {
                     val posted = mainHandler.postDelayed({
-                        if (isSeekPending(attemptId)) {
-                            dispatchSeekTap(attemptId, forward, x, y, isSecondTap = true)
+                        if (isSeekSequenceActive(sequenceId)) {
+                            dispatchSeekTap(sequenceId, forward, x, y, isSecondTap = true)
                         }
                     }, TAP_GAP_MS)
-                    if (!posted && isSeekPending(attemptId)) {
-                        dispatchMediaKeyFallback(attemptId, forward)
+                    if (!posted && isSeekSequenceActive(sequenceId)) {
+                        dispatchMediaKeyFallback(sequenceId, forward, "tap_gap_schedule_failed")
                     }
                 }
             }
 
             override fun onCancelled(gestureDescription: GestureDescription) {
-                if (isSeekPending(attemptId)) {
-                    Log.w(TAG, "Double-tap seek gesture was cancelled")
-                    dispatchMediaKeyFallback(attemptId, forward)
+                if (isSeekTapActive(sequenceId, tapId)) {
+                    Log.w(TAG, "Seek tap was cancelled")
+                    dispatchMediaKeyFallback(sequenceId, forward, "tap_cancelled")
                 }
             }
         }
 
         try {
             val accepted = dispatchGesture(gesture, callback, mainHandler)
-            if (!accepted && isSeekPending(attemptId)) {
-                Log.w(TAG, "Double-tap seek gesture was rejected")
-                dispatchMediaKeyFallback(attemptId, forward)
+            if (!accepted && isSeekTapActive(sequenceId, tapId)) {
+                Log.w(TAG, "Seek tap was rejected")
+                dispatchMediaKeyFallback(sequenceId, forward, "tap_rejected")
             }
         } catch (exception: Exception) {
-            Log.e(TAG, "Unable to dispatch double-tap seek gesture", exception)
-            dispatchMediaKeyFallback(attemptId, forward)
+            Log.e(TAG, "Unable to dispatch seek tap", exception)
+            dispatchMediaKeyFallback(sequenceId, forward, "tap_exception")
         }
     }
 
-    private fun completeDoubleTapSeek(attemptId: Long) {
-        if (!isSeekPending(attemptId)) {
+    private fun dispatchMediaKeyFallback(
+        sequenceId: Long,
+        forward: Boolean,
+        reason: String
+    ) {
+        if (!isSeekSequenceActive(sequenceId)) {
             return
         }
         seekTimeoutRunnable?.let(mainHandler::removeCallbacks)
         seekTimeoutRunnable = null
-        lastSeekMethod = "doubleTap"
-        lastSeekCompleted = true
-        lastSeekTime = System.currentTimeMillis()
-        val callback = seekCompletionCallback
-        seekCompletionCallback = null
-        callback?.invoke()
-    }
-
-    private fun dispatchMediaKeyFallback(attemptId: Long, forward: Boolean) {
-        if (!isSeekPending(attemptId)) {
-            return
-        }
-        mediaFallbackAttemptId = attemptId
-        seekTimeoutRunnable?.let(mainHandler::removeCallbacks)
-        seekTimeoutRunnable = null
+        seekTapId++
+        seekUsedMediaKey = true
         lastSeekMethod = "mediaKey"
+        lastSeekReason = "${reason}_mediaKey"
         val keyCode = if (forward) {
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
         } else {
@@ -479,17 +528,63 @@ class SwipeAccessibilityService : AccessibilityService() {
             dispatchFailed = true
             Log.e(TAG, "Unable to access AudioManager for seek fallback", exception)
         }
-        lastSeekCompleted = !dispatchFailed
-        lastSeekTime = System.currentTimeMillis()
-        val callback = seekCompletionCallback
-        seekCompletionCallback = null
-        callback?.invoke()
+        completeSeekStep(sequenceId, succeeded = !dispatchFailed)
     }
 
-    private fun isSeekPending(attemptId: Long): Boolean =
-        activeSeekAttemptId == attemptId &&
-            mediaFallbackAttemptId != attemptId &&
-            !lastSeekCompleted
+    private fun completeSeekStep(sequenceId: Long, succeeded: Boolean) {
+        if (!isSeekSequenceActive(sequenceId)) {
+            return
+        }
+        seekTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        seekTimeoutRunnable = null
+        if (!succeeded) {
+            allSeekStepsSucceeded = false
+        }
+        completedSeekSteps++
+        if (completedSeekSteps >= totalSeekSteps) {
+            finishSeekSequence(sequenceId)
+            return
+        }
+
+        if (!mainHandler.postDelayed(
+                { dispatchNextSeekStep(sequenceId, lastSeekAction == "forward") },
+                SEEK_STEP_DELAY_MS
+            )
+        ) {
+            lastSeekReason = "next_step_schedule_failed"
+            allSeekStepsSucceeded = false
+            finishSeekSequence(sequenceId)
+        }
+    }
+
+    private fun finishSeekSequence(sequenceId: Long) {
+        if (!isSeekSequenceActive(sequenceId)) {
+            return
+        }
+        seekTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        seekTimeoutRunnable = null
+        seekInProgress = false
+        lastSeekCompleted = allSeekStepsSucceeded
+        if (lastSeekReason == "in_progress") {
+            lastSeekReason = "doubleTap"
+        }
+        if (seekUsedMediaKey) {
+            lastSeekMethod = "mediaKey"
+        } else if (allSeekStepsSucceeded) {
+            lastSeekMethod = "doubleTap"
+        }
+
+        if (queuedSeekRequests.isNotEmpty()) {
+            val next = queuedSeekRequests.removeFirst()
+            startSeekSequence(next.forward, next.steps)
+        }
+    }
+
+    private fun isSeekSequenceActive(sequenceId: Long): Boolean =
+        seekInProgress && seekSequenceId == sequenceId
+
+    private fun isSeekTapActive(sequenceId: Long, tapId: Long): Boolean =
+        isSeekSequenceActive(sequenceId) && seekTapId == tapId
 
     private fun findPlayerBounds(): Rect? {
         val root = getActiveRoot() ?: return null
@@ -672,10 +767,11 @@ class SwipeAccessibilityService : AccessibilityService() {
         private const val MAX_NODE_DEPTH = 25
         private const val TAP_DURATION_MS = 40L
         private const val TAP_GAP_MS = 90L
-        private const val SEEK_TIMEOUT_MS = 400L
-        private const val SEEK_STEP_DELAY_MS = 350L
+        private const val SEEK_TIMEOUT_MS = 350L
+        private const val SEEK_STEP_DELAY_MS = 450L
         private const val SKIP_SCAN_INTERVAL_MS = 350L
         private const val AUTO_SKIP_COOLDOWN_MS = 1200L
+        private const val SKIP_TEST_WAIT_MS = 1200L
         private const val MAX_CLICK_ANCESTOR_DEPTH = 8
         private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
         private val WHITESPACE_REGEX = Regex("\\s+")
@@ -683,6 +779,7 @@ class SwipeAccessibilityService : AccessibilityService() {
             "^(skip(?:\\s+ads?)?|skip\\s+in\\s+\\d+\\s*s?|skip\\s+ad\\s+in\\s+\\d+\\s*s?|skip\\s+video)$",
             RegexOption.IGNORE_CASE
         )
+        private val CLOSE_LABEL_REGEX = Regex("^(close|close\\s+ad|dismiss\\s+ad)$", RegexOption.IGNORE_CASE)
         private const val FORWARD_SEEK_RATIO = 0.72
         private const val BACKWARD_SEEK_RATIO = 0.28
         private const val FALLBACK_TOP_RATIO = 0.25
