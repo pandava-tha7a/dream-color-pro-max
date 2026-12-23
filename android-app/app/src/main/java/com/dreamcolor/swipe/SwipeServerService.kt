@@ -11,10 +11,18 @@ import android.os.IBinder
 import android.util.Log
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.net.URLDecoder
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.charset.StandardCharsets
 
 class SwipeServerService : Service() {
+    @Volatile
+    private var seekRequestCount = 0
+
+    @Volatile
+    private var lastSeekRawPath = "none"
+
     @Volatile
     private var serverSocket: ServerSocket? = null
 
@@ -121,6 +129,8 @@ class SwipeServerService : Service() {
                         "OK"
                     }
                     "/seek" -> {
+                        seekRequestCount++
+                        lastSeekRawPath = path
                         val amount = parseIntQueryParameter(path, "amount")
                         if (amount == null || amount == 0) {
                             statusLine = "HTTP/1.1 400 Bad Request"
@@ -128,12 +138,8 @@ class SwipeServerService : Service() {
                             "Invalid seek amount"
                         } else {
                             val steps = maxOf(1, (kotlin.math.abs(amount.toLong()) / 10L).toInt())
-                            val accessibilityService = SwipeAccessibilityService.instance
-                            if (steps == 1) {
-                                accessibilityService?.doubleTapSeek(amount > 0)
-                            } else {
-                                accessibilityService?.doubleTapSeekSteps(amount > 0, steps)
-                            }
+                            SwipeAccessibilityService.instance
+                                ?.doubleTapSeekSteps(amount > 0, steps)
                             "OK"
                         }
                     }
@@ -141,10 +147,13 @@ class SwipeServerService : Service() {
                         SwipeAccessibilityService.instance?.triggerAutoSkipNow()
                         "OK"
                     }
-                    "/ping" -> SwipeAccessibilityService.instance?.statusText()
-                        ?: "OK shortForm=false longForm=false pkg=unknown " +
-                        "playerBounds=none lastSeek=none steps=0 method=none " +
-                        "completed=false reason=service_unavailable autoSkips=0"
+                    "/ping" -> {
+                        val status = SwipeAccessibilityService.instance?.statusText()
+                            ?: "OK shortForm=false longForm=false pkg=unknown " +
+                            "playerBounds=none lastSeek=none steps=0 method=none " +
+                            "completed=false reason=service_unavailable autoSkips=0"
+                        "$status seekReqs=$seekRequestCount lastSeekRawPath=$lastSeekRawPath"
+                    }
                     else -> "OK"
                 }
             } else {
@@ -175,9 +184,21 @@ class SwipeServerService : Service() {
     private fun parseIntQueryParameter(path: String, name: String): Int? =
         path.substringAfter('?', missingDelimiterValue = "")
             .split('&')
-            .firstOrNull { it.substringBefore('=') == name }
+            .firstOrNull {
+                decodeQueryComponent(it.substringBefore('=')) == name
+            }
             ?.substringAfter('=', missingDelimiterValue = "")
+            ?.let(::decodeQueryComponent)
+            ?.trim()
             ?.toIntOrNull()
+
+    private fun decodeQueryComponent(value: String): String? =
+        try {
+            URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+        } catch (exception: IllegalArgumentException) {
+            Log.w(TAG, "Invalid URL-encoded query component", exception)
+            null
+        }
 
     companion object {
         private const val TAG = "SwipeServerService"

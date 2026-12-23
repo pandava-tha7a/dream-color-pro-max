@@ -18,12 +18,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class SwipeAccessibilityService : AccessibilityService() {
     private data class SeekRequest(val forward: Boolean, val steps: Int)
+    private data class TraversalBudget(var visitedNodes: Int = 0)
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var seekInProgress = false
     private var seekSequenceId = 0L
     private var seekTapId = 0L
     private var seekTimeoutRunnable: Runnable? = null
+    private var lastSeekRequestTime = 0L
     private var totalSeekSteps = 0
     private var completedSeekSteps = 0
     private var allSeekStepsSucceeded = true
@@ -72,9 +74,24 @@ class SwipeAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val accessibilityEvent = event ?: return
+        if (!autoSkipEnabled || accessibilityEvent.packageName?.toString() != YOUTUBE_PACKAGE) {
+            return
+        }
+
+        val now = SystemClock.uptimeMillis()
+        val shouldScan =
+            accessibilityEvent.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            (
+                accessibilityEvent.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+                    (lastSkipScanTime == 0L ||
+                        now - lastSkipScanTime >= CONTENT_SCAN_INTERVAL_MS)
+                )
         if (
-            autoSkipEnabled &&
-            event?.packageName?.toString() == YOUTUBE_PACKAGE
+            shouldScan &&
+            !seekInProgress &&
+            (lastSeekRequestTime == 0L ||
+                now - lastSeekRequestTime >= SEEK_SKIP_QUIET_PERIOD_MS)
         ) {
             scanForSkip(force = false)
         }
@@ -149,6 +166,7 @@ class SwipeAccessibilityService : AccessibilityService() {
     }
 
     private fun enqueueSeek(forward: Boolean, steps: Int) {
+        lastSeekRequestTime = SystemClock.uptimeMillis()
         if (seekInProgress) {
             queuedSeekRequests.addLast(SeekRequest(forward, steps))
             return
@@ -196,7 +214,19 @@ class SwipeAccessibilityService : AccessibilityService() {
         val x = (bounds.left + bounds.width() * ratio)
             .coerceIn(bounds.left.toFloat(), bounds.right.toFloat())
         val y = bounds.centerY().toFloat().coerceIn(bounds.top.toFloat(), bounds.bottom.toFloat())
-        dispatchSeekTap(sequenceId, forward, x, y, isSecondTap = false)
+        val stepsRemaining = totalSeekSteps - completedSeekSteps
+        if (stepsRemaining <= 0) {
+            finishSeekSequence(sequenceId)
+            return
+        }
+        dispatchSeekTap(
+            sequenceId,
+            x,
+            y,
+            isSecondTap = false,
+            forward = forward,
+            stepsRemaining = stepsRemaining
+        )
     }
 
     fun triggerAutoSkipNow(): Boolean {
@@ -241,6 +271,10 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     private fun scanForSkip(force: Boolean): Boolean {
         val now = SystemClock.uptimeMillis()
+        if (seekInProgress) {
+            lastAutoSkipResult = "seek_in_progress"
+            return false
+        }
         if (
             !force &&
             lastSkipScanTime > 0L &&
@@ -263,17 +297,22 @@ class SwipeAccessibilityService : AccessibilityService() {
             lastAutoSkipResult = "not_youtube"
             return false
         }
-        val clicked = findAndClickSkip(root, 0)
+        val clicked = findAndClickSkip(root, 0, TraversalBudget())
         if (!clicked) {
             lastAutoSkipResult = "not_found"
         }
         return clicked
     }
 
-    private fun findAndClickSkip(node: AccessibilityNodeInfo, depth: Int): Boolean {
-        if (depth > MAX_NODE_DEPTH) {
+    private fun findAndClickSkip(
+        node: AccessibilityNodeInfo,
+        depth: Int,
+        budget: TraversalBudget
+    ): Boolean {
+        if (depth > MAX_SKIP_SCAN_DEPTH || budget.visitedNodes >= MAX_SKIP_SCAN_NODES) {
             return false
         }
+        budget.visitedNodes++
 
         if (node.isVisibleToUser && matchesSkipNode(node)) {
             val bounds = Rect()
@@ -299,8 +338,11 @@ class SwipeAccessibilityService : AccessibilityService() {
         }
 
         for (index in 0 until node.childCount) {
+            if (budget.visitedNodes >= MAX_SKIP_SCAN_NODES) {
+                break
+            }
             val child = node.getChild(index) ?: continue
-            if (findAndClickSkip(child, depth + 1)) {
+            if (findAndClickSkip(child, depth + 1, budget)) {
                 return true
             }
         }
@@ -406,10 +448,11 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     private fun dispatchSeekTap(
         sequenceId: Long,
-        forward: Boolean,
         x: Float,
         y: Float,
-        isSecondTap: Boolean
+        isSecondTap: Boolean,
+        forward: Boolean,
+        stepsRemaining: Int
     ) {
         if (!isSeekSequenceActive(sequenceId)) {
             return
@@ -419,13 +462,13 @@ class SwipeAccessibilityService : AccessibilityService() {
         seekTimeoutRunnable?.let(mainHandler::removeCallbacks)
         val timeout = Runnable {
             if (isSeekTapActive(sequenceId, tapId)) {
-                Log.w(TAG, "Seek tap did not complete before timeout")
+                Log.w(TAG, "Seek tap callback did not arrive before safety timeout")
                 seekTapId++
-                dispatchMediaKeyFallback(sequenceId, forward, "tap_timeout")
+                dispatchMediaKeyFallback(sequenceId, forward, "callback_timeout")
             }
         }
         seekTimeoutRunnable = timeout
-        if (!mainHandler.postDelayed(timeout, SEEK_TIMEOUT_MS)) {
+        if (!mainHandler.postDelayed(timeout, SEEK_SAFETY_TIMEOUT_MS)) {
             dispatchMediaKeyFallback(sequenceId, forward, "timeout_schedule_failed")
             return
         }
@@ -455,7 +498,14 @@ class SwipeAccessibilityService : AccessibilityService() {
                 } else {
                     val posted = mainHandler.postDelayed({
                         if (isSeekSequenceActive(sequenceId)) {
-                            dispatchSeekTap(sequenceId, forward, x, y, isSecondTap = true)
+                            dispatchSeekTap(
+                                sequenceId,
+                                x,
+                                y,
+                                isSecondTap = true,
+                                forward = forward,
+                                stepsRemaining = stepsRemaining
+                            )
                         }
                     }, TAP_GAP_MS)
                     if (!posted && isSeekSequenceActive(sequenceId)) {
@@ -543,7 +593,7 @@ class SwipeAccessibilityService : AccessibilityService() {
 
         if (!mainHandler.postDelayed(
                 { dispatchNextSeekStep(sequenceId, lastSeekAction == "forward") },
-                SEEK_STEP_DELAY_MS
+                SEEK_STEP_SPACING_MS
             )
         ) {
             lastSeekReason = "next_step_schedule_failed"
@@ -759,12 +809,16 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "SwipeAccessibilityService"
-        private const val MAX_NODE_DEPTH = 25
+        private const val MAX_NODE_DEPTH = 20
+        private const val MAX_SKIP_SCAN_DEPTH = 20
+        private const val MAX_SKIP_SCAN_NODES = 120
         private const val TAP_DURATION_MS = 40L
-        private const val TAP_GAP_MS = 90L
-        private const val SEEK_TIMEOUT_MS = 350L
-        private const val SEEK_STEP_DELAY_MS = 450L
+        private const val TAP_GAP_MS = 85L
+        private const val SEEK_SAFETY_TIMEOUT_MS = 900L
+        private const val SEEK_STEP_SPACING_MS = 600L
         private const val SKIP_SCAN_INTERVAL_MS = 350L
+        private const val CONTENT_SCAN_INTERVAL_MS = 1500L
+        private const val SEEK_SKIP_QUIET_PERIOD_MS = 1000L
         private const val AUTO_SKIP_COOLDOWN_MS = 1200L
         private const val SKIP_TEST_WAIT_MS = 1200L
         private const val MAX_CLICK_ANCESTOR_DEPTH = 8
@@ -775,8 +829,8 @@ class SwipeAccessibilityService : AccessibilityService() {
             RegexOption.IGNORE_CASE
         )
         private val CLOSE_LABEL_REGEX = Regex("^(close|close\\s+ad|dismiss\\s+ad)$", RegexOption.IGNORE_CASE)
-        private const val FORWARD_SEEK_RATIO = 0.72f
-        private const val BACKWARD_SEEK_RATIO = 0.28f
+        private const val FORWARD_SEEK_RATIO = 0.75f
+        private const val BACKWARD_SEEK_RATIO = 0.25f
         private const val FALLBACK_TOP_RATIO = 0.25
         private const val FALLBACK_BOTTOM_RATIO = 0.75
         private const val PLAYER_MIN_WIDTH_RATIO = 0.35f
