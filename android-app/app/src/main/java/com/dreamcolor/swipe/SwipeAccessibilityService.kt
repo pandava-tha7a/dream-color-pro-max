@@ -421,11 +421,6 @@ class SwipeAccessibilityService : AccessibilityService() {
             if (isSeekTapActive(sequenceId, tapId)) {
                 Log.w(TAG, "Seek tap did not complete before timeout")
                 seekTapId++
-                try {
-                    cancelGesture()
-                } catch (exception: Exception) {
-                    Log.e(TAG, "Unable to cancel timed-out seek gesture", exception)
-                }
                 dispatchMediaKeyFallback(sequenceId, forward, "tap_timeout")
             }
         }
@@ -780,8 +775,8 @@ class SwipeAccessibilityService : AccessibilityService() {
             RegexOption.IGNORE_CASE
         )
         private val CLOSE_LABEL_REGEX = Regex("^(close|close\\s+ad|dismiss\\s+ad)$", RegexOption.IGNORE_CASE)
-        private const val FORWARD_SEEK_RATIO = 0.72
-        private const val BACKWARD_SEEK_RATIO = 0.28
+        private const val FORWARD_SEEK_RATIO = 0.72f
+        private const val BACKWARD_SEEK_RATIO = 0.28f
         private const val FALLBACK_TOP_RATIO = 0.25
         private const val FALLBACK_BOTTOM_RATIO = 0.75
         private const val PLAYER_MIN_WIDTH_RATIO = 0.35f
