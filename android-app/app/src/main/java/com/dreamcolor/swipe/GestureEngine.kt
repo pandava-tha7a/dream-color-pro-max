@@ -242,7 +242,11 @@ class GestureEngine(private val context: Context) {
                 try {
                     val result = faceLandmarker?.detect(mpImage)
                     val landmarks = result?.faceLandmarks()?.firstOrNull().orEmpty()
-                    val categories = result?.faceBlendshapes()?.firstOrNull()?.categories().orEmpty()
+                    val categories = result?.faceBlendshapes()
+                        ?.orElse(null)
+                        ?.firstOrNull()
+                        ?.categories()
+                        .orEmpty()
                     handleResult(landmarks, categories)
                 } finally {
                     mpImage.close()
