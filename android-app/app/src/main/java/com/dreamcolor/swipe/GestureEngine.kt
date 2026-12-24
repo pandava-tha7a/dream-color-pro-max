@@ -230,7 +230,10 @@ class GestureEngine(private val context: Context) {
                 val mpImage = BitmapImageBuilder(bitmap).build()
                 val result = faceLandmarker?.detect(mpImage)
                 val landmarks = result?.faceLandmarks()?.firstOrNull().orEmpty()
-                val categories = result?.faceBlendshapes()?.firstOrNull()?.categories().orEmpty()
+                val categories = result?.faceBlendshapes()
+                    ?.orElse(null)
+                    ?.firstOrNull()
+                    .orEmpty()
                 handleResult(landmarks, categories, frameW, frameH)
             } catch (e: Exception) {
                 Log.e(TAG, "detect error", e)
