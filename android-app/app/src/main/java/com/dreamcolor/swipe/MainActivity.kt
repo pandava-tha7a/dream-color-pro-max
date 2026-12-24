@@ -434,4 +434,4 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
             tv.text = "$title\nDone · $stamp$extra"
         }
     }
-}text
+}
