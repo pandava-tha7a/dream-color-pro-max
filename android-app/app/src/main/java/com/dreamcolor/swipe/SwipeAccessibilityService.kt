@@ -24,6 +24,7 @@ class SwipeAccessibilityService : AccessibilityService() {
         var shortForm = false
         var playerBounds: Rect? = null
         var playerArea = 0L
+        var hasLandscapeOrHalfPlayer = false
     }
 
     private data class ScreenState(
@@ -36,9 +37,8 @@ class SwipeAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
-    private var autoSkipHandler: Handler? = null
-
-    private var autoSkipThread: HandlerThread? = null
+    private var workerHandler: Handler? = null
+    private var workerThread: HandlerThread? = null
 
     @Volatile
     private var seekInProgress = false
@@ -67,7 +67,6 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastScreenRefreshRequest = 0L
-
     private val screenRefreshRunning = AtomicBoolean(false)
 
     @Volatile
@@ -97,10 +96,10 @@ class SwipeAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        if (autoSkipThread == null) {
+        if (workerThread == null) {
             val thread = HandlerThread("AutoSkip").apply { start() }
-            autoSkipThread = thread
-            autoSkipHandler = Handler(thread.looper)
+            workerThread = thread
+            workerHandler = Handler(thread.looper)
         }
         scheduleScreenRefresh(force = true)
     }
@@ -127,10 +126,10 @@ class SwipeAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacksAndMessages(null)
         seekInProgress = false
         screenState = null
-        autoSkipHandler?.removeCallbacksAndMessages(null)
-        autoSkipThread?.quitSafely()
-        autoSkipHandler = null
-        autoSkipThread = null
+        workerHandler?.removeCallbacksAndMessages(null)
+        workerThread?.quitSafely()
+        workerHandler = null
+        workerThread = null
         super.onDestroy()
     }
 
@@ -147,8 +146,13 @@ class SwipeAccessibilityService : AccessibilityService() {
     }
 
     private fun performSwipe(startAtBottom: Boolean) {
-        if (currentPackage() !in SHORT_FORM_PACKAGES) {
-            Log.i(TAG, "IGNORED: swipe outside a short-form app")
+        val pkg = currentPackage()
+        if (pkg !in SHORT_FORM_PACKAGES) {
+            Log.i(TAG, "IGNORED swipe: package $pkg not short-form")
+            return
+        }
+        if (isLongFormVideoActive() && !isShortFormActive()) {
+            Log.i(TAG, "IGNORED swipe: active long-form/landscape video")
             return
         }
         dispatchSwipe(startAtBottom)
@@ -164,7 +168,9 @@ class SwipeAccessibilityService : AccessibilityService() {
     private fun freshScreenState(pkg: String): ScreenState? {
         val state = screenState
         val now = SystemClock.uptimeMillis()
-        if (state != null && state.packageName == pkg && now - state.updatedAt <= SCREEN_STATE_MAX_AGE_MS) return state
+        if (state != null && state.packageName == pkg && now - state.updatedAt <= SCREEN_STATE_MAX_AGE_MS) {
+            return state
+        }
         scheduleScreenRefresh(force = true)
         return null
     }
@@ -183,14 +189,16 @@ class SwipeAccessibilityService : AccessibilityService() {
     fun isShortFormActive(): Boolean {
         val pkg = currentPackage()
         if (pkg !in SHORT_FORM_PACKAGES) return false
-        return freshScreenState(pkg)?.shortForm ?: false
+        val state = freshScreenState(pkg) ?: return false
+        return state.shortForm
     }
 
     fun isLongFormVideoActive(): Boolean {
         val pkg = currentPackage()
         if (pkg !in LONG_FORM_PACKAGES) return false
         if (pkg !in SHORT_FORM_PACKAGES) return true
-        return !(freshScreenState(pkg)?.shortForm ?: false)
+        val state = freshScreenState(pkg)
+        return state?.shortForm == false
     }
 
     fun doubleTapSeek(forward: Boolean): Boolean =
@@ -203,21 +211,16 @@ class SwipeAccessibilityService : AccessibilityService() {
     }
 
     private fun startSeekSequence(forward: Boolean, steps: Int) {
-        if (seekInProgress) {
-            Log.i(TAG, "IGNORED seek: another seek is in progress")
-            return
-        }
+        if (seekInProgress) return
         lastSeekAction = if (forward) "forward" else "backward"
         lastSeekSteps = steps
         lastSeekMethod = "none"
         lastSeekCompleted = false
         lastSeekReason = "in_progress"
         if (!isLongFormVideoActive()) {
-            Log.i(TAG, "IGNORED seek: not in long-form player")
             lastSeekReason = "not_long_form"
             return
         }
-
         seekInProgress = true
         val ratio = if (forward) FORWARD_SEEK_RATIO else BACKWARD_SEEK_RATIO
         var completedSteps = 0
@@ -225,8 +228,7 @@ class SwipeAccessibilityService : AccessibilityService() {
 
         fun dispatchNextStep() {
             if (!isLongFormVideoActive()) {
-                Log.i(TAG, "IGNORED seek step: no longer in a long-form player")
-                finishSeekSequence(completed = false, reason = "not_long_form")
+                finishSeekSequence(false, "not_long_form")
                 return
             }
             val metrics = resources.displayMetrics
@@ -242,14 +244,14 @@ class SwipeAccessibilityService : AccessibilityService() {
                 if (method == "mediaKey") usedMediaKey = true
                 lastSeekMethod = if (usedMediaKey) "mediaKey" else method
                 if (!completed) {
-                    finishSeekSequence(completed = false, reason = reason)
+                    finishSeekSequence(false, reason)
                     return@dispatchSeekDoubleTap
                 }
                 completedSteps++
                 if (completedSteps >= steps) {
-                    finishSeekSequence(completed = true, reason = reason)
+                    finishSeekSequence(true, reason)
                 } else if (!mainHandler.postDelayed({ dispatchNextStep() }, SEEK_STEP_SPACING_MS)) {
-                    finishSeekSequence(completed = false, reason = "step_schedule_failed")
+                    finishSeekSequence(false, "step_schedule_failed")
                 }
             }
         }
@@ -270,7 +272,6 @@ class SwipeAccessibilityService : AccessibilityService() {
                 if (!accepted) completed.countDown()
             }
         ) {
-            Log.e(TAG, "Unable to schedule an immediate YouTube skip scan")
             lastAutoSkipResult = "scan_unavailable"
             return false
         }
@@ -286,23 +287,19 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     fun statusText(): String {
         val pkg = currentPackage().ifEmpty { "unknown" }
-        return "OK shortForm=${isShortFormActive()} " +
-            "longForm=${isLongFormVideoActive()} pkg=$pkg " +
-            "playerBounds=${playerBoundsText()} lastSeek=$lastSeekAction " +
-            "steps=$lastSeekSteps method=$lastSeekMethod " +
-            "completed=$lastSeekCompleted reason=$lastSeekReason " +
-            "autoSkips=$autoSkipCount"
+        return "OK shortForm=${isShortFormActive()} longForm=${isLongFormVideoActive()} pkg=$pkg " +
+            "playerBounds=${playerBoundsText()} lastSeek=$lastSeekAction steps=$lastSeekSteps " +
+            "method=$lastSeekMethod completed=$lastSeekCompleted reason=$lastSeekReason autoSkips=$autoSkipCount"
     }
 
     private fun scheduleScreenRefresh(force: Boolean) {
-        val handler = autoSkipHandler ?: return
+        val handler = workerHandler ?: return
         val now = SystemClock.uptimeMillis()
         if (!force && now - lastScreenRefreshRequest < SCREEN_REFRESH_INTERVAL_MS) return
         if (!screenRefreshRunning.compareAndSet(false, true)) return
         lastScreenRefreshRequest = now
         if (!handler.post {
-                try { computeScreenState() }
-                catch (exception: Exception) { Log.e(TAG, "Screen state refresh failed", exception) }
+                try { computeScreenState() } catch (e: Exception) { Log.e(TAG, "refresh failed", e) }
                 finally { screenRefreshRunning.set(false) }
             }
         ) {
@@ -317,9 +314,12 @@ class SwipeAccessibilityService : AccessibilityService() {
             val metrics = resources.displayMetrics
             val scan = ScreenScan()
             scanState(root, 0, TraversalBudget(), scan, metrics.widthPixels, metrics.heightPixels)
-            val shortForm = scan.shortForm && pkg in SHORT_FORM_PACKAGES
+            // Landscape/half-screen long-form protection: if a real landscape video player exists, not short form
+            val shortForm = scan.shortForm && pkg in SHORT_FORM_PACKAGES && !scan.hasLandscapeOrHalfPlayer
             screenState = ScreenState(pkg, shortForm, scan.playerBounds, SystemClock.uptimeMillis())
-        } finally { root.recycle() }
+        } finally {
+            root.recycle()
+        }
     }
 
     private fun scanState(
@@ -332,37 +332,46 @@ class SwipeAccessibilityService : AccessibilityService() {
     ) {
         if (depth > MAX_STATE_DEPTH || budget.visitedNodes >= MAX_STATE_NODES) return
         budget.visitedNodes++
-
         if (node.isVisibleToUser) {
             val viewId = node.viewIdResourceName?.lowercase().orEmpty()
             val className = node.className?.toString()?.lowercase().orEmpty()
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
+            val area = bounds.width().toLong() * bounds.height()
 
-            val fullScreenVertical =
-                bounds.height() >= screenHeight * SHORT_FORM_MIN_HEIGHT_RATIO &&
-                    bounds.width() >= screenWidth * SHORT_FORM_MIN_WIDTH_RATIO &&
-                    bounds.height() > bounds.width()
-            if (!scan.shortForm && fullScreenVertical && SHORT_FORM_MARKERS.any { viewId.contains(it) }) {
+            val isStrongShortsId = SHORT_FORM_MARKERS.any { viewId.contains(it) }
+            val dominantVertical = bounds.height() >= screenHeight * 0.72f &&
+                bounds.width() >= screenWidth * 0.65f &&
+                bounds.height() > bounds.width() &&
+                area >= (screenWidth.toLong() * screenHeight * 0.50).toLong()
+
+            if (isStrongShortsId && dominantVertical) {
                 scan.shortForm = true
             }
 
-            val isPlayer = PLAYER_VIEW_CLASSES.contains(className) ||
-                PLAYER_BOUNDS_MARKERS.any { viewId.contains(it) || className.contains(it) }
-            val area = bounds.width().toLong() * bounds.height()
-            if (isPlayer &&
+            val isLongPlayerMarker = PLAYER_BOUNDS_MARKERS.any { viewId.contains(it) || className.contains(it) }
+            val isPlayerSurface = PLAYER_VIEW_CLASSES.contains(className)
+            val isReasonablePlayer = isLongPlayerMarker || isPlayerSurface
+            if (isReasonablePlayer &&
                 bounds.width() >= screenWidth * PLAYER_MIN_WIDTH_RATIO &&
-                bounds.height() >= screenHeight * PLAYER_MIN_HEIGHT_RATIO &&
-                area > scan.playerArea
+                bounds.height() >= screenHeight * PLAYER_MIN_HEIGHT_RATIO
             ) {
-                scan.playerArea = area
-                scan.playerBounds = Rect(bounds)
+                val landscapePlayer = bounds.width() > bounds.height()
+                val halfScreenLandscapePlayer =
+                    bounds.width() >= screenWidth * 0.45f &&
+                        bounds.height() < screenHeight * 0.60f
+                if (landscapePlayer || halfScreenLandscapePlayer) {
+                    scan.hasLandscapeOrHalfPlayer = true
+                }
+                if (area > scan.playerArea) {
+                    scan.playerArea = area
+                    scan.playerBounds = Rect(bounds)
+                }
             }
         }
-
-        for (index in 0 until node.childCount) {
+        for (i in 0 until node.childCount) {
             if (budget.visitedNodes >= MAX_STATE_NODES) break
-            val child = node.getChild(index) ?: continue
+            val child = node.getChild(i) ?: continue
             try { scanState(child, depth + 1, budget, scan, screenWidth, screenHeight) }
             finally { child.recycle() }
         }
@@ -380,20 +389,15 @@ class SwipeAccessibilityService : AccessibilityService() {
         if (root.packageName?.toString() != YOUTUBE_PACKAGE) {
             lastAutoSkipResult = "not_youtube"; root.recycle(); onComplete(false); return false
         }
-        val handler = autoSkipHandler
-        if (handler == null) {
-            root.recycle(); lastAutoSkipResult = "scan_unavailable"; onComplete(false); return false
-        }
+        val handler = workerHandler
+        if (handler == null) { root.recycle(); lastAutoSkipResult = "scan_unavailable"; onComplete(false); return false }
         lastSkipScanTime = now
         skipScanInProgress = true
         if (!handler.post {
                 var clicked = false
                 try { clicked = scanForSkip(root) }
-                catch (exception: Exception) {
-                    Log.e(TAG, "YouTube auto-skip scan failed", exception)
-                    autoSkipClickInProgress = false
-                    lastAutoSkipResult = "scan_failed"
-                } finally { root.recycle(); skipScanInProgress = false }
+                catch (e: Exception) { autoSkipClickInProgress = false; lastAutoSkipResult = "scan_failed" }
+                finally { root.recycle(); skipScanInProgress = false }
                 onComplete(clicked)
             }
         ) {
@@ -430,7 +434,7 @@ class SwipeAccessibilityService : AccessibilityService() {
                 val clickableNode = findClickableSkipAncestor(node)
                 if (clickableNode != null) {
                     val clicked = try { clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
-                    catch (exception: Exception) { Log.e(TAG, "Unable to click YouTube skip node", exception); false }
+                    catch (e: Exception) { false }
                     finally { if (clickableNode !== node) clickableNode.recycle() }
                     if (clicked) { recordAutoSkip(); return true }
                 }
@@ -439,9 +443,9 @@ class SwipeAccessibilityService : AccessibilityService() {
                 autoSkipClickInProgress = false
             }
         }
-        for (index in 0 until node.childCount) {
+        for (i in 0 until node.childCount) {
             if (budget.visitedNodes >= MAX_SKIP_SCAN_NODES) break
-            val child = node.getChild(index) ?: continue
+            val child = node.getChild(i) ?: continue
             try { if (findAndClickSkip(child, depth + 1, budget)) return true }
             finally { child.recycle() }
         }
@@ -477,16 +481,14 @@ class SwipeAccessibilityService : AccessibilityService() {
     }
 
     private fun isHugeContainer(bounds: Rect): Boolean {
-        val metrics = resources.displayMetrics
-        return bounds.width() >= metrics.widthPixels * MAX_SKIP_CONTAINER_WIDTH_RATIO &&
-            bounds.height() >= metrics.heightPixels * MAX_SKIP_CONTAINER_HEIGHT_RATIO
+        val m = resources.displayMetrics
+        return bounds.width() >= m.widthPixels * 0.85f && bounds.height() >= m.heightPixels * 0.70f
     }
 
     private fun dispatchSkipTap(bounds: Rect): Boolean {
-        val x = bounds.exactCenterX()
-        val y = bounds.exactCenterY()
+        val x = bounds.exactCenterX(); val y = bounds.exactCenterY()
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y); lineTo(x, y) }, 0L, SKIP_TAP_DURATION_MS))
+            .addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y); lineTo(x, y) }, 0L, 45L))
             .build()
         val completed = CountDownLatch(1)
         val clicked = AtomicBoolean(false)
@@ -494,26 +496,14 @@ class SwipeAccessibilityService : AccessibilityService() {
                 if (seekInProgress) { autoSkipClickInProgress = false; completed.countDown(); return@post }
                 try {
                     val accepted = dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
-                        override fun onCompleted(gestureDescription: GestureDescription) {
-                            clicked.set(true); recordAutoSkip(); completed.countDown()
-                        }
-                        override fun onCancelled(gestureDescription: GestureDescription) {
-                            Log.w(TAG, "YouTube skip fallback tap was cancelled")
-                            autoSkipClickInProgress = false; completed.countDown()
-                        }
+                        override fun onCompleted(g: GestureDescription) { clicked.set(true); recordAutoSkip(); completed.countDown() }
+                        override fun onCancelled(g: GestureDescription) { autoSkipClickInProgress = false; completed.countDown() }
                     }, mainHandler)
                     if (!accepted) { autoSkipClickInProgress = false; completed.countDown() }
-                } catch (exception: Exception) {
-                    Log.e(TAG, "Unable to dispatch YouTube skip tap", exception)
-                    autoSkipClickInProgress = false; completed.countDown()
-                }
+                } catch (e: Exception) { autoSkipClickInProgress = false; completed.countDown() }
             }
-        ) {
-            autoSkipClickInProgress = false; false
-        } else {
-            if (!completed.await(SKIP_TAP_WAIT_MS, TimeUnit.MILLISECONDS)) {
-                lastAutoSkipResult = "tap_timeout"; autoSkipClickInProgress = false
-            }
+        ) { autoSkipClickInProgress = false; false } else {
+            if (!completed.await(1500L, TimeUnit.MILLISECONDS)) autoSkipClickInProgress = false
             clicked.get()
         }
     }
@@ -523,74 +513,57 @@ class SwipeAccessibilityService : AccessibilityService() {
         autoSkipCount++
         autoSkipClickInProgress = false
         lastAutoSkipResult = "clicked"
-        Log.i(TAG, "AutoSkip clicked")
     }
 
     private fun dispatchSwipe(startAtBottom: Boolean) {
-        val metrics = resources.displayMetrics
-        val centerX = metrics.widthPixels * 0.5f
-        val upperY = metrics.heightPixels * 0.25f
-        val lowerY = metrics.heightPixels * 0.75f
+        val m = resources.displayMetrics
+        val cx = m.widthPixels * 0.5f
+        val up = m.heightPixels * 0.25f
+        val low = m.heightPixels * 0.75f
         val path = Path().apply {
-            moveTo(centerX, if (startAtBottom) lowerY else upperY)
-            lineTo(centerX, if (startAtBottom) upperY else lowerY)
+            moveTo(cx, if (startAtBottom) low else up)
+            lineTo(cx, if (startAtBottom) up else low)
         }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 250)).build()
-        dispatchGesture(gesture, null, null)
+        dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 250)).build(), null, null)
     }
 
-    private fun dispatchSeekDoubleTap(x: Float, y: Float, forward: Boolean, onDone: (method: String, completed: Boolean, reason: String) -> Unit) {
+    private fun dispatchSeekDoubleTap(x: Float, y: Float, forward: Boolean, onDone: (String, Boolean, String) -> Unit) {
         var finished = false
         fun complete(method: String, completed: Boolean, reason: String) {
             if (!finished) { finished = true; onDone(method, completed, reason) }
         }
         fun fallback(reason: String) {
-            val completed = dispatchMediaKeyFallback(forward)
-            complete("mediaKey", completed, if (completed) "ok" else "${reason}_mediaKey_failed")
+            val ok = dispatchMediaKeyFallback(forward)
+            complete("mediaKey", ok, if (ok) "ok" else "${reason}_mediaKey_failed")
         }
         fun dispatchTap(isSecondTap: Boolean) {
             if (finished) return
             val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y); lineTo(x, y) }, 0L, TAP_DURATION_MS))
+                .addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y); lineTo(x, y) }, 0L, 40L))
                 .build()
-            val callback = object : AccessibilityService.GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription) {
+            val cb = object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(g: GestureDescription) {
                     if (finished) return
-                    if (isSecondTap) complete("doubleTap", completed = true, reason = "ok")
-                    else if (!mainHandler.postDelayed({ dispatchTap(isSecondTap = true) }, TAP_GAP_MS)) {
-                        complete("none", completed = false, reason = "tap_schedule_failed")
-                    }
+                    if (isSecondTap) complete("doubleTap", true, "ok")
+                    else if (!mainHandler.postDelayed({ dispatchTap(true) }, 95L)) complete("none", false, "tap_schedule_failed")
                 }
-                override fun onCancelled(gestureDescription: GestureDescription) {
-                    if (!finished) { Log.w(TAG, "Seek tap was cancelled"); fallback("tap_cancelled") }
-                }
+                override fun onCancelled(g: GestureDescription) { if (!finished) fallback("tap_cancelled") }
             }
             try {
-                if (!dispatchGesture(gesture, callback, mainHandler)) {
-                    Log.w(TAG, "Seek tap was rejected"); fallback("tap_rejected")
-                }
-            } catch (exception: Exception) {
-                Log.e(TAG, "Unable to dispatch seek tap", exception)
-                complete("none", completed = false, reason = "tap_dispatch_failed")
-            }
+                if (!dispatchGesture(gesture, cb, mainHandler)) fallback("tap_rejected")
+            } catch (e: Exception) { complete("none", false, "tap_dispatch_failed") }
         }
-        dispatchTap(isSecondTap = false)
+        dispatchTap(false)
     }
 
     private fun dispatchMediaKeyFallback(forward: Boolean): Boolean {
         val keyCode = if (forward) KeyEvent.KEYCODE_MEDIA_FAST_FORWARD else KeyEvent.KEYCODE_MEDIA_REWIND
-        var dispatchFailed = false
-        try {
-            val audioManager = getSystemService(AudioManager::class.java) ?: throw IllegalStateException("AudioManager is unavailable")
-            try { audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode)) }
-            catch (exception: Exception) { dispatchFailed = true; Log.e(TAG, "Unable to dispatch media key down event", exception) }
-            try { audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode)) }
-            catch (exception: Exception) { dispatchFailed = true; Log.e(TAG, "Unable to dispatch media key up event", exception) }
-        } catch (exception: Exception) {
-            dispatchFailed = true; Log.e(TAG, "Unable to access AudioManager for seek fallback", exception)
-        }
-        return !dispatchFailed
+        return try {
+            val am = getSystemService(AudioManager::class.java) ?: return false
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            true
+        } catch (e: Exception) { false }
     }
 
     private fun finishSeekSequence(completed: Boolean, reason: String) {
@@ -607,17 +580,11 @@ class SwipeAccessibilityService : AccessibilityService() {
         private const val SCREEN_REFRESH_INTERVAL_MS = 400L
         private const val MAX_SKIP_SCAN_DEPTH = 25
         private const val MAX_SKIP_SCAN_NODES = 500
-        private const val TAP_DURATION_MS = 40L
-        private const val TAP_GAP_MS = 100L
         private const val SEEK_STEP_SPACING_MS = 250L
-        private const val SKIP_TAP_DURATION_MS = 45L
         private const val SKIP_SCAN_INTERVAL_MS = 500L
         private const val AUTO_SKIP_COOLDOWN_MS = 1500L
         private const val SKIP_REQUEST_WAIT_MS = 2500L
-        private const val SKIP_TAP_WAIT_MS = 1500L
         private const val MAX_CLICK_ANCESTOR_DEPTH = 8
-        private const val MAX_SKIP_CONTAINER_WIDTH_RATIO = 0.85f
-        private const val MAX_SKIP_CONTAINER_HEIGHT_RATIO = 0.70f
         private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val SKIP_LABEL_REGEX = Regex("(?i)(skip ads?|skip video|skip in \\d+s?)")
@@ -625,10 +592,8 @@ class SwipeAccessibilityService : AccessibilityService() {
         private const val BACKWARD_SEEK_RATIO = 0.25f
         private const val FALLBACK_TOP_RATIO = 0.25
         private const val FALLBACK_BOTTOM_RATIO = 0.75
-        private const val PLAYER_MIN_WIDTH_RATIO = 0.35f
+        private const val PLAYER_MIN_WIDTH_RATIO = 0.25f
         private const val PLAYER_MIN_HEIGHT_RATIO = 0.20f
-        private const val SHORT_FORM_MIN_WIDTH_RATIO = 0.80f
-        private const val SHORT_FORM_MIN_HEIGHT_RATIO = 0.75f
         private val SHORT_FORM_PACKAGES = setOf(
             "com.google.android.youtube", "com.instagram.android", "com.zhiliaoapp.musically", "com.ss.android.ugc.trill"
         )
@@ -637,7 +602,7 @@ class SwipeAccessibilityService : AccessibilityService() {
             "in.startv.hotstar", "com.jiostar.android"
         )
         private val SHORT_FORM_MARKERS = setOf(
-            "reel_watch", "reel_player", "reel_recycler", "shorts_player", "shorts_container", "clips_viewer", "short_form"
+            "reel_watch_fragment", "reel_player", "shorts_player", "shorts_container", "clips_viewer", "short_form"
         )
         private val PLAYER_BOUNDS_MARKERS = setOf(
             "player_view", "watch_player", "video_view", "player_controls", "player_fragment"

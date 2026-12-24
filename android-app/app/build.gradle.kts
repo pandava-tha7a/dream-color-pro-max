@@ -30,8 +30,8 @@ android {
         applicationId = "com.dreamcolor.swipe"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
     }
 
     buildTypes {
@@ -39,4 +39,13 @@ android {
             signingConfig = signingConfigs.getByName("persistent")
         }
     }
+}
+
+dependencies {
+    implementation("com.google.mediapipe:tasks-vision:0.10.14")
+    implementation("androidx.camera:camera-core:1.3.4")
+    implementation("androidx.camera:camera-camera2:1.3.4")
+    implementation("androidx.camera:camera-lifecycle:1.3.4")
+    implementation("androidx.camera:camera-view:1.3.4")
+    implementation("androidx.activity:activity:1.9.0")
 }
