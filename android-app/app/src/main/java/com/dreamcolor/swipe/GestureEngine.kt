@@ -277,8 +277,8 @@ class GestureEngine(private val context: Context) {
             try {
                 val mpImage = BitmapImageBuilder(bitmap).build()
                 val result = faceLandmarker?.detect(mpImage)
-                val landmarks = result?.faceLandmarks()?.orElse(null)?.firstOrNull().orEmpty()
-                val categories = result?.faceBlendshapes()?.orElse(null)?.firstOrNull()?.categories().orEmpty()
+                val landmarks = result?.faceLandmarks()?.firstOrNull().orEmpty()
+                val categories = result?.faceBlendshapes()?.orElse(null)?.firstOrNull().orEmpty()
                 val now = SystemClock.uptimeMillis()
                 val activeListener = listener
                 val sendPreview = activeListener != null && (now - lastSnapshotSentAt >= SNAPSHOT_INTERVAL_MS)
