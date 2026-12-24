@@ -757,10 +757,10 @@ class SwipeAccessibilityService : AccessibilityService() {
         private const val MAX_SKIP_SCAN_DEPTH = 25
         private const val MAX_SKIP_SCAN_NODES = 500
         private const val TAP_DURATION_MS = 40L
-        private const val TAP_GAP_MS = 90L
-        private const val SEEK_STEP_SPACING_MS = 550L
+        private const val TAP_GAP_MS = 100L
+        private const val SEEK_STEP_SPACING_MS = 600L
         private const val SKIP_TAP_DURATION_MS = 45L
-        private const val SKIP_SCAN_INTERVAL_MS = 400L
+        private const val SKIP_SCAN_INTERVAL_MS = 500L
         private const val AUTO_SKIP_COOLDOWN_MS = 1500L
         private const val SKIP_REQUEST_WAIT_MS = 2500L
         private const val SKIP_TAP_WAIT_MS = 1500L
