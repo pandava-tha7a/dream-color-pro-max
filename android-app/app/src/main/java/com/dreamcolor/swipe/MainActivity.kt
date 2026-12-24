@@ -8,7 +8,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
@@ -39,7 +38,6 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
     private var lastStatusTextAt = 0L
     private var lastFlagsKey = ""
     private var lastActionShown: String? = null
-    private var lastCalibTickAt = 0L
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -455,25 +453,13 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
         }
     }
 
-    override fun onCalibrationTick(step: String, remainingMs: Long, rawValue: Float) {
-        val now = SystemClock.uptimeMillis()
-        if (now - lastCalibTickAt < 80L) return
-        lastCalibTickAt = now
-        runOnUiThread {
-            val tv = calibRows[step] ?: return@runOnUiThread
-            val title = when (step) {
-                "neutral" -> "1. Neutral Face"
-                "brow" -> "2. Eyebrow Up"
-                "pucker" -> "3. Mouth Pucker"
-                "gazeRight" -> "4. Gaze Right"
-                else -> "5. Gaze Left"
-            }
-            tv.text = "$title\nCapturing %.1fs · raw %.2f".format(remainingMs / 1000f, rawValue)
-        }
+    override fun onCalibrationTick(step: String, big: String, small: String) {
+        runOnUiThread { overlayView?.setCountdown(big, small) }
     }
 
     override fun onCalibrationDone(step: String, stamp: String, threshold: Float) {
         runOnUiThread {
+            overlayView?.setCountdown(null, null)
             val tv = calibRows[step] ?: return@runOnUiThread
             val title = when (step) {
                 "neutral" -> "1. Neutral Face"

@@ -53,7 +53,7 @@ class GestureEngine(private val context: Context) {
     interface Listener {
         fun onSnapshot(snapshot: EngineSnapshot)
         fun onModelStatus(status: String, isError: Boolean)
-        fun onCalibrationTick(step: String, remainingMs: Long, rawValue: Float) {}
+        fun onCalibrationTick(step: String, big: String, small: String) {}
         fun onCalibrationDone(step: String, stamp: String, threshold: Float) {}
     }
 
@@ -115,6 +115,7 @@ class GestureEngine(private val context: Context) {
     // Calibration capture (same math as the laptop page)
     @Volatile private var captureStep: String? = null
     @Volatile private var captureEndAt = 0L
+    @Volatile private var captureReadyUntil = 0L
     private var neutralCount = 0
     private val neutralSum = FloatArray(4)
     private val neutralMax = FloatArray(4)
@@ -266,8 +267,10 @@ class GestureEngine(private val context: Context) {
 
     fun startCalibrationStep(step: String, durationMs: Long = 2000L) {
         workerHandler.post {
+            val now = SystemClock.uptimeMillis()
             captureStep = step
-            captureEndAt = SystemClock.uptimeMillis() + durationMs
+            captureReadyUntil = now + 3000L
+            captureEndAt = captureReadyUntil + durationMs
             if (step == "neutral") {
                 neutralCount = 0
                 neutralSum.fill(0f)
@@ -477,6 +480,11 @@ class GestureEngine(private val context: Context) {
 
     private fun accumulateCalibration(brow: Float, pucker: Float, gazeR: Float, gazeL: Float, now: Long) {
         val step = captureStep ?: return
+        if (now < captureReadyUntil) {
+            val secs = (captureReadyUntil - now) / 1000L + 1L
+            listener?.onCalibrationTick(step, secs.toString(), "Get ready")
+            return
+        }
         val vals = floatArrayOf(brow, pucker, gazeR, gazeL)
         if (step == "neutral") {
             neutralCount++
@@ -488,13 +496,20 @@ class GestureEngine(private val context: Context) {
             val idx = stepIndex(step)
             if (idx >= 0) peakMax[idx] = max(peakMax[idx], vals[idx])
         }
-        val remaining = (captureEndAt - now).coerceAtLeast(0L)
-        val shown = if (stepIndex(step) >= 0) vals[stepIndex(step)] else brow
-        listener?.onCalibrationTick(step, remaining, shown)
+        val secs = ((captureEndAt - now) / 1000L + 1L).coerceAtLeast(1L)
+        listener?.onCalibrationTick(step, "Calibrating… $secs", promptFor(step))
         if (now >= captureEndAt) {
             finishCalibrationStep(step)
             captureStep = null
         }
+    }
+
+    private fun promptFor(step: String): String = when (step) {
+        "neutral" -> "Keep your face neutral"
+        "brow" -> "Raise eyebrows minimally"
+        "pucker" -> "Pucker lips minimally"
+        "gazeRight" -> "Look right minimally"
+        else -> "Look left minimally"
     }
 
     private fun stepIndex(step: String): Int = when (step) {
@@ -526,8 +541,8 @@ class GestureEngine(private val context: Context) {
             }
             "brow" -> {
                 val peak = max(0f, peakMax[0] - baseBrow)
-                if (peak >= neutralNoise[0] + 0.03f) {
-                    browThreshold = max(neutralNoise[0] + 0.02f, peak * 0.85f).coerceIn(0.40f, 0.95f)
+                if (peak >= neutralNoise[0] + 0.02f) {
+                    browThreshold = max(neutralNoise[0] + 0.015f, peak * 0.75f).coerceIn(0.10f, 0.90f)
                     threshold = browThreshold
                     calibUpdatedBrow = "Done · $stamp"
                 } else {
@@ -536,8 +551,8 @@ class GestureEngine(private val context: Context) {
             }
             "pucker" -> {
                 val peak = max(0f, peakMax[1] - basePucker)
-                if (peak >= neutralNoise[1] + 0.03f) {
-                    puckerThreshold = max(neutralNoise[1] + 0.02f, peak * 0.85f).coerceIn(0.45f, 0.95f)
+                if (peak >= neutralNoise[1] + 0.02f) {
+                    puckerThreshold = max(neutralNoise[1] + 0.015f, peak * 0.75f).coerceIn(0.10f, 0.90f)
                     threshold = puckerThreshold
                     calibUpdatedPucker = "Done · $stamp"
                 } else {
@@ -547,7 +562,7 @@ class GestureEngine(private val context: Context) {
             "gazeRight" -> {
                 val peak = max(0f, peakMax[2] - baseGazeRight)
                 if (peak >= neutralNoise[2] + 0.03f) {
-                    gazeRightThreshold = max(neutralNoise[2] + 0.03f, peak * 0.82f).coerceIn(0.35f, 0.90f)
+                    gazeRightThreshold = max(neutralNoise[2] + 0.025f, peak * 0.75f).coerceIn(0.12f, 0.90f)
                     threshold = gazeRightThreshold
                     calibUpdatedGazeRight = "Done · $stamp"
                 } else {
@@ -557,7 +572,7 @@ class GestureEngine(private val context: Context) {
             "gazeLeft" -> {
                 val peak = max(0f, peakMax[3] - baseGazeLeft)
                 if (peak >= neutralNoise[3] + 0.03f) {
-                    gazeLeftThreshold = max(neutralNoise[3] + 0.03f, peak * 0.82f).coerceIn(0.35f, 0.90f)
+                    gazeLeftThreshold = max(neutralNoise[3] + 0.025f, peak * 0.75f).coerceIn(0.12f, 0.90f)
                     threshold = gazeLeftThreshold
                     calibUpdatedGazeLeft = "Done · $stamp"
                 } else {
@@ -590,7 +605,7 @@ class GestureEngine(private val context: Context) {
         }
     }
 
-    /** Fires once per sustained gaze hold. Latches the banner for 2.5s. */
+    /** Fires once per sustained gaze hold. Latches the banner for 500ms. */
     private fun updateGazeTimer(t: Timer, isOn: Boolean, now: Long, isForward: Boolean, label: String) {
         if (t.state == 0) {
             if (isOn) {
@@ -603,7 +618,7 @@ class GestureEngine(private val context: Context) {
         } else if (!t.fired && now - t.start >= gazeHoldMs) {
             t.fired = true
             latchedGazeText = "$label DETECTED!"
-            latchedGazeUntil = now + 2500L
+            latchedGazeUntil = now + 500L
             fire(isForward, label, now)
         }
     }

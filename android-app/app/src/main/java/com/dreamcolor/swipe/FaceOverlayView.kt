@@ -21,6 +21,8 @@ class FaceOverlayView(context: Context) : View(context) {
     private var points: List<GestureEngine.LandmarkPoint> = emptyList()
     private var fallbackW = 0
     private var fallbackH = 0
+    private var countdownBig: String? = null
+    private var countdownSmall: String? = null
 
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#3DDC97")
@@ -36,6 +38,11 @@ class FaceOverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 4f
     }
+    private val countdownPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        setShadowLayer(10f, 0f, 0f, Color.BLACK)
+    }
 
     fun setFrame(bmp: Bitmap?, pts: List<GestureEngine.LandmarkPoint>, frameW: Int, frameH: Int) {
         val old = bitmap
@@ -44,6 +51,12 @@ class FaceOverlayView(context: Context) : View(context) {
         fallbackW = frameW
         fallbackH = frameH
         if (old != null && old !== bmp && !old.isRecycled) old.recycle()
+        invalidate()
+    }
+
+    fun setCountdown(big: String?, small: String?) {
+        countdownBig = big
+        countdownSmall = small
         invalidate()
     }
 
@@ -107,6 +120,14 @@ class FaceOverlayView(context: Context) : View(context) {
         for (i in KEY_MOUTH) {
             val p = points.getOrNull(i) ?: continue
             canvas.drawCircle(mapX(p.x), mapY(p.y), 5.5f, ringPaint)
+        }
+        countdownBig?.let { big ->
+            countdownPaint.textSize = vh * 0.16f
+            canvas.drawText(big, vw / 2f, vh * 0.50f, countdownPaint)
+            countdownSmall?.let { small ->
+                countdownPaint.textSize = vh * 0.07f
+                canvas.drawText(small, vw / 2f, vh * 0.62f, countdownPaint)
+            }
         }
     }
 }
