@@ -21,10 +21,10 @@ class SwipeAccessibilityService : AccessibilityService() {
     private data class TraversalBudget(var visitedNodes: Int = 0)
 
     private class ScreenScan {
-        var shortForm = false
+        var hasShortMarker = false
+        var hasLongLandscapePlayer = false
         var playerBounds: Rect? = null
         var playerArea = 0L
-        var hasLandscapeOrHalfPlayer = false
     }
 
     private data class ScreenState(
@@ -147,15 +147,21 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     private fun performSwipe(startAtBottom: Boolean) {
         val pkg = currentPackage()
+        val short = isShortFormActive()
+        val long = isLongFormVideoActive()
+        val action = if (startAtBottom) "SWIPE UP" else "SWIPE DOWN"
         if (pkg !in SHORT_FORM_PACKAGES) {
-            Log.i(TAG, "IGNORED swipe: package $pkg not short-form")
+            Log.i(TAG, "IGNORED swipe: unsupported pkg $pkg")
+            Notifier.gesture(this, "$action IGNORED · pkg=$pkg unsupported")
             return
         }
-        if (isLongFormVideoActive() && !isShortFormActive()) {
-            Log.i(TAG, "IGNORED swipe: active long-form/landscape video")
+        if (!short) {
+            Log.i(TAG, "IGNORED swipe: shortForm=false pkg=$pkg long=$long")
+            Notifier.gesture(this, "$action IGNORED · shortForm=false longForm=$long pkg=$pkg")
             return
         }
         dispatchSwipe(startAtBottom)
+        Notifier.gesture(this, "$action SENT · shortForm=true pkg=$pkg")
     }
 
     private fun getActiveRoot(): AccessibilityNodeInfo? = rootInActiveWindow
@@ -177,12 +183,7 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     private fun cachedPlayerBounds(): Rect? {
         val state = screenState ?: return null
-        if (
-            state.packageName != currentPackage() ||
-            SystemClock.uptimeMillis() - state.updatedAt > SCREEN_STATE_MAX_AGE_MS
-        ) {
-            return null
-        }
+        if (state.packageName != currentPackage()) return null
         return state.playerBounds?.let { Rect(it) }
     }
 
@@ -201,6 +202,11 @@ class SwipeAccessibilityService : AccessibilityService() {
         return state?.shortForm == false
     }
 
+    fun debugSummary(): String {
+        val pkg = currentPackage().ifEmpty { "none" }
+        return "pkg=$pkg short=${isShortFormActive()} long=${isLongFormVideoActive()}"
+    }
+
     fun doubleTapSeek(forward: Boolean): Boolean =
         mainHandler.post { startSeekSequence(forward, 1) }
 
@@ -217,11 +223,17 @@ class SwipeAccessibilityService : AccessibilityService() {
         lastSeekMethod = "none"
         lastSeekCompleted = false
         lastSeekReason = "in_progress"
-        if (!isLongFormVideoActive()) {
+        val pkg = currentPackage()
+        val short = isShortFormActive()
+        val long = isLongFormVideoActive()
+        if (!long) {
+            Log.i(TAG, "IGNORED seek: not in long-form player")
             lastSeekReason = "not_long_form"
+            Notifier.gesture(this, "SEEK ${if (forward) "+" else "-"}${steps * 10}s IGNORED · shortForm=$short longForm=$long pkg=$pkg")
             return
         }
         seekInProgress = true
+        Notifier.gesture(this, "SEEK ${if (forward) "+" else "-"}${steps * 10}s · shortForm=$short longForm=$long pkg=$pkg")
         val ratio = if (forward) FORWARD_SEEK_RATIO else BACKWARD_SEEK_RATIO
         var completedSteps = 0
         var usedMediaKey = false
@@ -314,8 +326,7 @@ class SwipeAccessibilityService : AccessibilityService() {
             val metrics = resources.displayMetrics
             val scan = ScreenScan()
             scanState(root, 0, TraversalBudget(), scan, metrics.widthPixels, metrics.heightPixels)
-            // Landscape/half-screen long-form protection: if a real landscape video player exists, not short form
-            val shortForm = scan.shortForm && pkg in SHORT_FORM_PACKAGES && !scan.hasLandscapeOrHalfPlayer
+            val shortForm = scan.hasShortMarker && !scan.hasLongLandscapePlayer && pkg in SHORT_FORM_PACKAGES
             screenState = ScreenState(pkg, shortForm, scan.playerBounds, SystemClock.uptimeMillis())
         } finally {
             root.recycle()
@@ -338,34 +349,29 @@ class SwipeAccessibilityService : AccessibilityService() {
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
             val area = bounds.width().toLong() * bounds.height()
-
-            val isStrongShortsId = SHORT_FORM_MARKERS.any { viewId.contains(it) }
-            val dominantVertical = bounds.height() >= screenHeight * 0.72f &&
-                bounds.width() >= screenWidth * 0.65f &&
-                bounds.height() > bounds.width() &&
-                area >= (screenWidth.toLong() * screenHeight * 0.50).toLong()
-
-            if (isStrongShortsId && dominantVertical) {
-                scan.shortForm = true
-            }
-
-            val isLongPlayerMarker = PLAYER_BOUNDS_MARKERS.any { viewId.contains(it) || className.contains(it) }
-            val isPlayerSurface = PLAYER_VIEW_CLASSES.contains(className)
-            val isReasonablePlayer = isLongPlayerMarker || isPlayerSurface
-            if (isReasonablePlayer &&
-                bounds.width() >= screenWidth * PLAYER_MIN_WIDTH_RATIO &&
-                bounds.height() >= screenHeight * PLAYER_MIN_HEIGHT_RATIO
-            ) {
-                val landscapePlayer = bounds.width() > bounds.height()
-                val halfScreenLandscapePlayer =
-                    bounds.width() >= screenWidth * 0.45f &&
-                        bounds.height() < screenHeight * 0.60f
-                if (landscapePlayer || halfScreenLandscapePlayer) {
-                    scan.hasLandscapeOrHalfPlayer = true
+            val largeEnough = bounds.width() >= screenWidth * 0.30f && bounds.height() >= screenHeight * 0.18f
+            if (largeEnough) {
+                val isShortMarker = SHORT_FORM_MARKERS.any { viewId.contains(it) || className.contains(it) }
+                if (isShortMarker && bounds.width() >= screenWidth * 0.40f && bounds.height() >= screenHeight * 0.40f) {
+                    scan.hasShortMarker = true
                 }
-                if (area > scan.playerArea) {
-                    scan.playerArea = area
-                    scan.playerBounds = Rect(bounds)
+                val isPlayerMarker = PLAYER_BOUNDS_MARKERS.any { viewId.contains(it) || className.contains(it) } ||
+                    PLAYER_VIEW_CLASSES.contains(className)
+                if (isPlayerMarker) {
+                    if (bounds.width() > bounds.height() * 1.1f ||
+                        viewId.contains("watch_player") ||
+                        viewId.contains("player_controls") ||
+                        viewId.contains("watch_fragment")
+                    ) {
+                        scan.hasLongLandscapePlayer = true
+                    }
+                    if (bounds.width() >= screenWidth * 0.25f &&
+                        bounds.height() >= screenHeight * 0.15f &&
+                        area > scan.playerArea
+                    ) {
+                        scan.playerArea = area
+                        scan.playerBounds = Rect(bounds)
+                    }
                 }
             }
         }
@@ -513,6 +519,7 @@ class SwipeAccessibilityService : AccessibilityService() {
         autoSkipCount++
         autoSkipClickInProgress = false
         lastAutoSkipResult = "clicked"
+        Notifier.gesture(this, "AD SKIP CLICKED · pkg=${currentPackage().ifEmpty { "unknown" }}")
     }
 
     private fun dispatchSwipe(startAtBottom: Boolean) {
@@ -592,8 +599,6 @@ class SwipeAccessibilityService : AccessibilityService() {
         private const val BACKWARD_SEEK_RATIO = 0.25f
         private const val FALLBACK_TOP_RATIO = 0.25
         private const val FALLBACK_BOTTOM_RATIO = 0.75
-        private const val PLAYER_MIN_WIDTH_RATIO = 0.25f
-        private const val PLAYER_MIN_HEIGHT_RATIO = 0.20f
         private val SHORT_FORM_PACKAGES = setOf(
             "com.google.android.youtube", "com.instagram.android", "com.zhiliaoapp.musically", "com.ss.android.ugc.trill"
         )
@@ -602,7 +607,9 @@ class SwipeAccessibilityService : AccessibilityService() {
             "in.startv.hotstar", "com.jiostar.android"
         )
         private val SHORT_FORM_MARKERS = setOf(
-            "reel_watch_fragment", "reel_player", "shorts_player", "shorts_container", "clips_viewer", "short_form"
+            "reel_watch_fragment", "reel_watch_fragment_root", "reel_recycler", "reel_player",
+            "shorts_player", "shorts_container", "shorts", "short_form", "clips_viewer",
+            "reel_item", "reels_tab", "reel_recycler_view_pager"
         )
         private val PLAYER_BOUNDS_MARKERS = setOf(
             "player_view", "watch_player", "video_view", "player_controls", "player_fragment"

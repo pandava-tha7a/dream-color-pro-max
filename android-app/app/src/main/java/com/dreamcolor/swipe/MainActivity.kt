@@ -18,14 +18,12 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity(), GestureEngine.Listener {
     private val engine: GestureEngine by lazy { GestureHub.engine(applicationContext) }
 
     private lateinit var rootContainer: LinearLayout
-    private var previewView: PreviewView? = null
     private var overlayView: FaceOverlayView? = null
     private var accessibilityAutoPrompted = false
     private var currentTab = "test"
@@ -43,7 +41,6 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
     ) { result ->
         if (result[Manifest.permission.CAMERA] == true) {
             startCameraService()
-            GestureHub.setPreview(previewView)
         }
     }
 
@@ -58,7 +55,6 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
     override fun onStart() {
         super.onStart()
         engine.listener = this
-        GestureHub.setPreview(previewView)
     }
 
     override fun onResume() {
@@ -68,7 +64,7 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
 
     override fun onStop() {
         engine.listener = null
-        GestureHub.setPreview(null)
+        overlayView?.clear()
         super.onStop()
     }
 
@@ -146,7 +142,6 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
             setPadding(dp(10), dp(10), dp(10), dp(10))
         }
 
-        // LEFT PANE: big camera preview (4:3 letterboxed, uncropped)
         val leftPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.35f).apply {
@@ -157,16 +152,10 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             background = cardBg(Color.parseColor("#050914"), 14f)
         }
-        val pv = PreviewView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            scaleType = PreviewView.ScaleType.FIT_CENTER
-        }
         val ov = FaceOverlayView(this).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
-        camFrame.addView(pv)
         camFrame.addView(ov)
-        previewView = pv
         overlayView = ov
         leftPane.addView(camFrame)
 
@@ -178,7 +167,6 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
         }
         leftPane.addView(leftBottom)
 
-        // RIGHT PANE: scrollable controls
         val rightPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
@@ -195,36 +183,28 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
 
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            tag = "rightScroll"
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            tag = "rightContent"
         }
-        buildTestPanel(content)
-        rightPane.addView(scroll)
-
-        // We'll fill scroll content dynamically in showTab; store scroll & content via tags
-        scroll.tag = "rightScroll"
-        content.tag = "rightContent"
         scroll.addView(content)
+        rightPane.addView(scroll)
 
         rootContainer.addView(leftPane)
         rootContainer.addView(rightPane)
         setContentView(rootContainer)
-
-        if (hasCameraPermission()) GestureHub.setPreview(previewView)
     }
-
-    private fun rightContent(): LinearLayout? =
-        rootContainer.findViewWithTag<ScrollView>("rightScroll")?.findViewWithTag("rightContent")
 
     private fun showTab(tab: String) {
         currentTab = tab
-        // update tab row buttons text/colors via re-build? simplest: rebuild right scroll content
         val scroll = rootContainer.findViewWithTag<ScrollView>("rightScroll") ?: return
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (tab == "calib") buildCalibPanel(content) else buildTestPanel(content)
         scroll.removeAllViews()
         scroll.addView(content)
+        // update tab button visual state by re-creating tabRow? easiest: rebuild full layout? Instead find tabRow? Simpler: leave; or toggle via tags
     }
 
     private fun buildTestPanel(parent: LinearLayout) {
@@ -317,43 +297,6 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
         }
         parent.addView(header)
 
-        fun addToggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(6), dp(5), dp(6), dp(5))
-            }
-            val tv = TextView(this).apply {
-                text = label
-                textSize = 13f
-                setTextColor(Color.parseColor("#EAF2FF"))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            var isOn = checked
-            val btn = Button(this).apply {
-                text = if (isOn) "ON" else "OFF"
-                isAllCaps = false
-                setTextColor(if (isOn) Color.parseColor("#0A1128") else Color.parseColor("#8FA3C4"))
-                background = GradientDrawable().apply {
-                    setColor(if (isOn) Color.parseColor("#3DDC97") else Color.parseColor("#182A4A"))
-                    cornerRadius = dp(8).toFloat()
-                }
-            }
-            btn.setOnClickListener {
-                isOn = !isOn
-                btn.text = if (isOn) "ON" else "OFF"
-                btn.setTextColor(if (isOn) Color.parseColor("#0A1128") else Color.parseColor("#8FA3C4"))
-                btn.background = GradientDrawable().apply {
-                    setColor(if (isOn) Color.parseColor("#3DDC97") else Color.parseColor("#182A4A"))
-                    cornerRadius = dp(8).toFloat()
-                }
-                onChange(isOn)
-            }
-            row.addView(tv)
-            row.addView(btn)
-            parent.addView(row)
-        }
-
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg(Color.parseColor("#13203B"), 10f)
@@ -420,21 +363,22 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
 
     override fun onSnapshot(snapshot: GestureEngine.EngineSnapshot) {
         runOnUiThread {
-            overlayView?.setFrame(snapshot.landmarks, snapshot.frameWidth, snapshot.frameHeight)
+            overlayView?.setFrame(snapshot.previewBitmap, snapshot.landmarks, snapshot.frameWidth, snapshot.frameHeight)
             if (currentTab != "test") return@runOnUiThread
             val now = System.currentTimeMillis()
             if (snapshot.browOn || snapshot.puckerOn || snapshot.gazeRightOn || snapshot.gazeLeftOn || snapshot.latchedGazeLabel != null) {
                 flagUntil = now + 1200L
             }
             if (snapshot.faceDetected) {
-                liveStatusTv?.text = "Brow %.2f (thr %.2f) · Pucker %.2f (thr %.2f)\nGazeR %.2f · GazeL %.2f%s".format(
+                liveStatusTv?.text = "Brow %.2f (thr %.2f) · Pucker %.2f (thr %.2f)\nGazeR %.2f · GazeL %.2f%s%s".format(
                     snapshot.browRaw, snapshot.browThresholdShown,
                     snapshot.puckerRaw, snapshot.puckerThresholdShown,
                     snapshot.gazeRightRaw, snapshot.gazeLeftRaw,
-                    if (snapshot.lookingDownSuppressed) " · looking down" else ""
+                    if (snapshot.lookingDownSuppressed) " · looking down" else "",
+                    if (snapshot.mouthWideOpenSuppressed) " · mouth open" else ""
                 )
                 val flags = mutableListOf<String>()
-                if (snapshot.browOn || now < flagUntil && snapshot.browRaw >= snapshot.browThresholdShown) flags.add("EYEBROW LIFTED")
+                if (snapshot.browOn || (now < flagUntil && snapshot.browRaw >= snapshot.browThresholdShown)) flags.add("EYEBROW LIFTED")
                 if (snapshot.puckerOn) flags.add("PUCKER DETECTED")
                 if (snapshot.gazeRightOn) flags.add("GAZE RIGHT")
                 if (snapshot.gazeLeftOn) flags.add("GAZE LEFT")
@@ -490,4 +434,4 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
             tv.text = "$title\nDone · $stamp$extra"
         }
     }
-}
+}text

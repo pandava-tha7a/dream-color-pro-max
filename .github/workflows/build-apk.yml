@@ -48,7 +48,7 @@ jobs:
 
       - name: Build debug APK
         working-directory: android-app
-        run: gradle assembleDebug
+        run: gradle assembleDebug -PappVersionCode=${{ github.run_number }} -PappVersionName=1.0.${{ github.run_number }}
 
       - name: Verify debug APK signature
         run: |

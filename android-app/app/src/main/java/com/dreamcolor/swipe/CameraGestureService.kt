@@ -20,8 +20,6 @@ import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
-import androidx.camera.core.Preview
-import androidx.camera.core.UseCase
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -35,16 +33,13 @@ class CameraGestureService : Service() {
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
-    private var preview: Preview? = null
     private var displayManager: DisplayManager? = null
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayChanged(displayId: Int) {
             if (displayId == Display.DEFAULT_DISPLAY) {
                 mainHandler.post {
-                    val rotation = currentRotation()
-                    analysis?.targetRotation = rotation
-                    preview?.targetRotation = rotation
+                    analysis?.targetRotation = currentRotation()
                 }
             }
         }
@@ -82,14 +77,12 @@ class CameraGestureService : Service() {
         displayManager = getSystemService(DisplayManager::class.java)
         displayManager?.registerDisplayListener(displayListener, mainHandler)
 
-        GestureHub.onPreviewChanged = { mainHandler.post { rebind() } }
-        rebind()
+        bindAnalysis()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
-        GestureHub.onPreviewChanged = null
         displayManager?.unregisterDisplayListener(displayListener)
         mainHandler.removeCallbacksAndMessages(null)
         try {
@@ -107,7 +100,7 @@ class CameraGestureService : Service() {
     private fun currentRotation(): Int =
         displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
 
-    private fun rebind() {
+    private fun bindAnalysis() {
         val analysisCase = analysis ?: return
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
@@ -115,24 +108,10 @@ class CameraGestureService : Service() {
                 val cameraProvider = future.get()
                 provider = cameraProvider
                 cameraProvider.unbindAll()
-
-                val useCases = mutableListOf<UseCase>(analysisCase)
-                preview = null
-                val pv = GestureHub.previewView
-                if (pv != null) {
-                    val previewCase = Preview.Builder()
-                        .setTargetAspectRatio(AspectRatio.RATIO_4_3)
-                        .setTargetRotation(currentRotation())
-                        .build()
-                    previewCase.setSurfaceProvider(pv.surfaceProvider)
-                    preview = previewCase
-                    useCases.add(previewCase)
-                }
-
                 cameraProvider.bindToLifecycle(
                     lifecycleOwner,
                     CameraSelector.DEFAULT_FRONT_CAMERA,
-                    *useCases.toTypedArray()
+                    analysisCase
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Camera bind failed", e)

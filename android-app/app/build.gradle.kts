@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val appVersionCode = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull() ?: 2
+val appVersionName = providers.gradleProperty("appVersionName").orNull ?: "2.0"
+
 android {
     namespace = "com.dreamcolor.swipe"
     compileSdk = 34
@@ -30,8 +33,11 @@ android {
         applicationId = "com.dreamcolor.swipe"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {

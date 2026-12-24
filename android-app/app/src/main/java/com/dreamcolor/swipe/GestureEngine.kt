@@ -18,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.sqrt
 
 class GestureEngine(private val context: Context) {
@@ -27,6 +28,7 @@ class GestureEngine(private val context: Context) {
         val landmarks: List<LandmarkPoint> = emptyList(),
         val frameWidth: Int = 0,
         val frameHeight: Int = 0,
+        val previewBitmap: Bitmap? = null,
         val browRaw: Float = 0f,
         val puckerRaw: Float = 0f,
         val gazeRightRaw: Float = 0f,
@@ -40,6 +42,7 @@ class GestureEngine(private val context: Context) {
         val latchedGazeLabel: String? = null,
         val lastActionText: String? = null,
         val lookingDownSuppressed: Boolean = false,
+        val mouthWideOpenSuppressed: Boolean = false,
         val faceDetected: Boolean = false
     )
 
@@ -237,15 +240,23 @@ class GestureEngine(private val context: Context) {
         }
         val frameW = bitmap.width
         val frameH = bitmap.height
+        val hasListener = listener != null
         workerHandler.post {
+            var previewCopy: Bitmap? = null
             try {
                 val mpImage = BitmapImageBuilder(bitmap).build()
                 val result = faceLandmarker?.detect(mpImage)
                 val landmarks = result?.faceLandmarks()?.firstOrNull().orEmpty()
                 val categories = result?.faceBlendshapes()?.orElse(null)?.firstOrNull().orEmpty()
-                handleResult(landmarks, categories, frameW, frameH)
+                if (hasListener && listener != null) {
+                    val targetW = min(480, frameW).coerceAtLeast(1)
+                    val targetH = ((targetW.toFloat() * frameH) / frameW).toInt().coerceAtLeast(1)
+                    previewCopy = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                }
+                handleResult(landmarks, categories, frameW, frameH, previewCopy)
             } catch (e: Exception) {
                 Log.e(TAG, "detect error", e)
+                previewCopy?.recycle()
             } finally {
                 bitmap.recycle()
                 busy.set(false)
@@ -284,7 +295,8 @@ class GestureEngine(private val context: Context) {
         landmarks: List<NormalizedLandmark>,
         categories: List<Category>,
         frameW: Int,
-        frameH: Int
+        frameH: Int,
+        previewBitmap: Bitmap?
     ) {
         val now = SystemClock.uptimeMillis()
         val points = landmarks.map { LandmarkPoint(it.x(), it.y()) }
@@ -295,6 +307,7 @@ class GestureEngine(private val context: Context) {
                     landmarks = points,
                     frameWidth = frameW,
                     frameHeight = frameH,
+                    previewBitmap = previewBitmap,
                     lastActionText = lastActionText,
                     faceDetected = false
                 )
@@ -305,10 +318,14 @@ class GestureEngine(private val context: Context) {
         val map = HashMap<String, Float>(categories.size)
         for (c in categories) map[c.categoryName()] = c.score()
 
+        val jawOpen = map["jawOpen"] ?: 0f
+        val mouthFunnel = map["mouthFunnel"] ?: 0f
         val browInner = map["browInnerUp"] ?: 0f
         val browOuterL = map["browOuterUpLeft"] ?: 0f
         val browOuterR = map["browOuterUpRight"] ?: 0f
-        val rawBrow = (browInner * 1.15f + browOuterL + browOuterR) / 3.15f
+        val outerBrow = (browOuterL + browOuterR) / 2f
+        val jawPenalty = maxOf(0f, jawOpen - 0.20f) * 0.8f
+        val rawBrow = ((browInner * 0.8f + browOuterL + browOuterR) / 2.8f - jawPenalty).coerceIn(0f, 1f)
         val rawPucker = map["mouthPucker"] ?: 0f
         val rawGazeRight = ((map["eyeLookInLeft"] ?: 0f) + (map["eyeLookOutRight"] ?: 0f)) / 2f
         val rawGazeLeft = ((map["eyeLookOutLeft"] ?: 0f) + (map["eyeLookInRight"] ?: 0f)) / 2f
@@ -317,6 +334,7 @@ class GestureEngine(private val context: Context) {
         val geo = headGeometry(landmarks)
         val headDown = geo != null && geo.verticalRatio > 0.70f
         val lookingDown = rawEyeDown > 0.55f || headDown
+        val mouthWideOpen = jawOpen > 0.32f || mouthFunnel > 0.45f
         val headCentered = geo == null || geo.lateralRatio <= 0.25f
 
         val activeStep = captureStep
@@ -352,14 +370,16 @@ class GestureEngine(private val context: Context) {
         val gazeRightScore = (rawGazeRight - baselineGazeRight).coerceIn(0f, 1f)
         val gazeLeftScore = (rawGazeLeft - baselineGazeLeft).coerceIn(0f, 1f)
 
-        if (lookingDown) {
+        val browEligible = !lookingDown && !mouthWideOpen && outerBrow >= 0.08f
+        if (!browEligible) {
             browActive = false
+            browStart = 0L
         } else {
             browActive = if (browActive) browScore >= browThreshold * 0.65f else browScore >= browThreshold
         }
         val browOn = browActive
 
-        val puckerOn = if (puckerActive) puckerScore >= puckerThreshold * 0.65f else puckerScore >= puckerThreshold
+        val puckerOn = !mouthWideOpen && (if (puckerActive) puckerScore >= puckerThreshold * 0.65f else puckerScore >= puckerThreshold)
         if (puckerOn && !puckerActive) {
             puckerStart = now
             puckerFired = false
@@ -380,7 +400,7 @@ class GestureEngine(private val context: Context) {
 
         if (forwardBrow) {
             if (!browOn) {
-                if (browStart > 0L && !lookingDown) {
+                if (browStart > 0L && !lookingDown && !mouthWideOpen) {
                     val dur = now - browStart
                     if (dur >= browMinHoldMs && dur <= browMaxHoldMs) {
                         triggerDirection(true, "EYEBROW", now)
@@ -440,6 +460,7 @@ class GestureEngine(private val context: Context) {
                 landmarks = points,
                 frameWidth = frameW,
                 frameHeight = frameH,
+                previewBitmap = previewBitmap,
                 browRaw = browScore,
                 puckerRaw = puckerScore,
                 gazeRightRaw = gazeRightScore,
@@ -453,6 +474,7 @@ class GestureEngine(private val context: Context) {
                 latchedGazeLabel = latchedLabel,
                 lastActionText = lastActionText,
                 lookingDownSuppressed = lookingDown,
+                mouthWideOpenSuppressed = mouthWideOpen,
                 faceDetected = true
             )
         )
@@ -546,16 +568,17 @@ class GestureEngine(private val context: Context) {
 
         val svc = SwipeAccessibilityService.instance
         val burstLabel = if (count > 1) "$label x$count" else label
+        val dbg = svc?.debugSummary() ?: ""
         if (adMode) {
             svc?.triggerAutoSkipNow()
-            lastActionText = "$burstLabel → SKIP (AD)"
+            lastActionText = "$burstLabel → SKIP (AD) [$dbg]"
         } else if (contentMode == "short") {
             if (isForward) svc?.swipeUp() else svc?.swipeDown()
-            lastActionText = "$burstLabel → ${if (isForward) "NEXT / SWIPE UP" else "BACK / SWIPE DOWN"}"
+            lastActionText = "$burstLabel → ${if (isForward) "NEXT / SWIPE UP" else "BACK / SWIPE DOWN"} [$dbg]"
         } else {
             svc?.doubleTapSeekSteps(isForward, count)
             val amount = (if (isForward) 1 else -1) * count * 10
-            lastActionText = "$burstLabel → SEEK ${if (amount > 0) "+" else ""}${amount}s"
+            lastActionText = "$burstLabel → SEEK ${if (amount > 0) "+" else ""}${amount}s [$dbg]"
         }
     }
 
