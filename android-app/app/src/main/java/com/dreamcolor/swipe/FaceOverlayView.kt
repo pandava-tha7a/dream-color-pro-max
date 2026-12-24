@@ -12,7 +12,9 @@ import kotlin.math.min
 class FaceOverlayView(context: Context) : View(context) {
     companion object {
         const val MIRROR_FOR_FRONT_CAMERA = true
-        private val KEY_POINTS = intArrayOf(1, 33, 263, 152, 105, 334, 61, 291, 13, 14)
+        private val KEY_BROW = intArrayOf(70, 63, 105, 66, 107, 300, 293, 334, 296, 336)
+        private val KEY_EYES = intArrayOf(33, 133, 159, 145, 263, 362, 386, 374)
+        private val KEY_MOUTH = intArrayOf(61, 291, 13, 14, 1, 152)
     }
 
     private var bitmap: Bitmap? = null
@@ -29,22 +31,27 @@ class FaceOverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 3.5f
     }
+    private val browPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#38BDF8")
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+    }
 
     fun setFrame(bmp: Bitmap?, pts: List<GestureEngine.LandmarkPoint>, frameW: Int, frameH: Int) {
         val old = bitmap
         bitmap = bmp
-        if (old != null && old !== bmp && !old.isRecycled) old.recycle()
         points = pts
         fallbackW = frameW
         fallbackH = frameH
+        if (old != null && old !== bmp && !old.isRecycled) old.recycle()
         invalidate()
     }
 
     fun clear() {
         val old = bitmap
         bitmap = null
-        if (old != null && !old.isRecycled) old.recycle()
         points = emptyList()
+        if (old != null && !old.isRecycled) old.recycle()
         invalidate()
     }
 
@@ -87,11 +94,19 @@ class FaceOverlayView(context: Context) : View(context) {
         fun mapY(ny: Float): Float = dy + ny * dh
 
         for (p in points) {
-            canvas.drawCircle(mapX(p.x), mapY(p.y), 2.4f, dotPaint)
+            canvas.drawCircle(mapX(p.x), mapY(p.y), 2.3f, dotPaint)
         }
-        for (i in KEY_POINTS) {
+        for (i in KEY_BROW) {
             val p = points.getOrNull(i) ?: continue
-            canvas.drawCircle(mapX(p.x), mapY(p.y), 6.5f, ringPaint)
+            canvas.drawCircle(mapX(p.x), mapY(p.y), 7f, browPaint)
+        }
+        for (i in KEY_EYES) {
+            val p = points.getOrNull(i) ?: continue
+            canvas.drawCircle(mapX(p.x), mapY(p.y), 5.5f, ringPaint)
+        }
+        for (i in KEY_MOUTH) {
+            val p = points.getOrNull(i) ?: continue
+            canvas.drawCircle(mapX(p.x), mapY(p.y), 5.5f, ringPaint)
         }
     }
 }

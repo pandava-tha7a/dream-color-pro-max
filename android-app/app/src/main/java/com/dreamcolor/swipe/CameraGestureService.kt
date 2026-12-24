@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.util.Size
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.IBinder
@@ -39,12 +38,9 @@ class CameraGestureService : Service() {
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayChanged(displayId: Int) {
             if (displayId == Display.DEFAULT_DISPLAY) {
-                mainHandler.post {
-                    analysis?.targetRotation = currentRotation()
-                }
+                mainHandler.post { analysis?.targetRotation = currentRotation() }
             }
         }
-
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
     }
@@ -59,25 +55,21 @@ class CameraGestureService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             )
         } catch (e: SecurityException) {
-            Log.e(TAG, "Camera permission missing; cannot start camera foreground service", e)
+            Log.e(TAG, "Camera permission missing", e)
             stopSelf()
             return
         }
-
         val gestureEngine = GestureHub.engine(applicationContext)
         lifecycleOwner.start()
-
         analysis = ImageAnalysis.Builder()
-            .setTargetResolution(Size(480, 360))
+            .setTargetAspectRatio(AspectRatio.RATIO_4_3)
             .setTargetRotation(currentRotation())
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
             .build()
             .also { it.setAnalyzer(analysisExecutor) { image -> analyze(image, gestureEngine) } }
-
         displayManager = getSystemService(DisplayManager::class.java)
         displayManager?.registerDisplayListener(displayListener, mainHandler)
-
         bindAnalysis()
     }
 
@@ -121,31 +113,29 @@ class CameraGestureService : Service() {
     }
 
     private fun analyze(image: ImageProxy, gestureEngine: GestureEngine) {
+        var raw: Bitmap? = null
+        var upright: Bitmap? = null
         try {
-            val raw = image.toBitmap()
+            raw = image.toBitmap()
             val rotation = image.imageInfo.rotationDegrees
-            val upright = if (rotation == 0) {
-                raw
-            } else {
-                val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, false)
-                    .also { raw.recycle() }
-            }
-            // Keep MediaPipe input small. Scaling is done before enqueueing so stale,
-            // expensive full-resolution frames never enter the inference worker.
-            val maxWidth = 480
-            val analysisBitmap = if (upright.width > maxWidth) {
-                val targetHeight = (upright.height * (maxWidth.toFloat() / upright.width)).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(upright, maxWidth, targetHeight, false).also {
-                    if (it !== upright) upright.recycle()
-                }
-            } else upright
-            gestureEngine.processBitmap(analysisBitmap)
+            upright = rotateUpright(raw, rotation)
+            gestureEngine.processBitmap(upright)
         } catch (e: Exception) {
             Log.e(TAG, "Frame conversion failed", e)
+            upright?.let { if (!it.isRecycled) it.recycle() }
+            raw?.let { if (!it.isRecycled && it !== upright) it.recycle() }
         } finally {
             image.close()
         }
+    }
+
+    private fun rotateUpright(raw: Bitmap, rotationDegrees: Int): Bitmap {
+        if (rotationDegrees == 0) return raw
+        val matrix = Matrix()
+        matrix.postRotate(rotationDegrees.toFloat())
+        val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        if (rotated !== raw && !raw.isRecycled) raw.recycle()
+        return rotated
     }
 
     private fun createChannel() {
@@ -175,14 +165,10 @@ class CameraGestureService : Service() {
 
     private class ServiceLifecycleOwner : LifecycleOwner {
         private val registry = LifecycleRegistry(this)
-
-        override val lifecycle: Lifecycle
-            get() = registry
-
+        override val lifecycle: Lifecycle get() = registry
         fun start() {
             registry.currentState = Lifecycle.State.STARTED
         }
-
         fun stop() {
             if (registry.currentState != Lifecycle.State.DESTROYED) {
                 registry.currentState = Lifecycle.State.DESTROYED

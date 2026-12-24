@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
@@ -32,9 +33,13 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
     private var flaggedTv: TextView? = null
     private var actionTv: TextView? = null
     private var modelStatusTv: TextView? = null
-    private var flagUntil = 0L
 
     private val calibRows = mutableMapOf<String, TextView>()
+
+    private var lastStatusTextAt = 0L
+    private var lastFlagsKey = ""
+    private var lastActionShown: String? = null
+    private var lastCalibTickAt = 0L
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -391,12 +396,35 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
 
     override fun onSnapshot(snapshot: GestureEngine.EngineSnapshot) {
         runOnUiThread {
-            overlayView?.setFrame(snapshot.previewBitmap, snapshot.landmarks, snapshot.frameWidth, snapshot.frameHeight)
-            if (currentTab != "test") return@runOnUiThread
-            val now = System.currentTimeMillis()
-            if (snapshot.browOn || snapshot.puckerOn || snapshot.gazeRightOn || snapshot.gazeLeftOn || snapshot.latchedGazeLabel != null) {
-                flagUntil = now + 1200L
+            val bmp = snapshot.previewBitmap
+            if (bmp != null) {
+                if (isFinishing || isDestroyed || overlayView == null) {
+                    if (!bmp.isRecycled) bmp.recycle()
+                } else {
+                    overlayView?.setFrame(bmp, snapshot.landmarks, snapshot.frameWidth, snapshot.frameHeight)
+                }
             }
+            if (currentTab != "test") return@runOnUiThread
+
+            val flags = mutableListOf<String>()
+            if (snapshot.browOn) flags.add("EYEBROW LIFTED")
+            if (snapshot.puckerOn) flags.add("PUCKER DETECTED")
+            if (snapshot.gazeRightOn) flags.add("GAZE RIGHT")
+            if (snapshot.gazeLeftOn) flags.add("GAZE LEFT")
+            snapshot.latchedGazeLabel?.let { label ->
+                if (flags.none { it == label.replace(" DETECTED!", "") }) flags.add(label)
+            }
+            val flagsKey = flags.joinToString("|")
+            val action = snapshot.lastActionText
+            val now = SystemClock.uptimeMillis()
+            val needUpdate = (now - lastStatusTextAt >= 120L) ||
+                (flagsKey != lastFlagsKey) ||
+                (action != lastActionShown)
+            if (!needUpdate) return@runOnUiThread
+            lastStatusTextAt = now
+            lastFlagsKey = flagsKey
+            lastActionShown = action
+
             if (snapshot.faceDetected) {
                 liveStatusTv?.text = "Brow %.2f (thr %.2f) · Pucker %.2f (thr %.2f)\nGazeR %.2f · GazeL %.2f%s%s".format(
                     snapshot.browRaw, snapshot.browThresholdShown,
@@ -405,25 +433,18 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
                     if (snapshot.lookingDownSuppressed) " · looking down" else "",
                     if (snapshot.mouthWideOpenSuppressed) " · mouth open" else ""
                 )
-                val flags = mutableListOf<String>()
-                if (snapshot.browOn || (now < flagUntil && snapshot.browRaw >= snapshot.browThresholdShown)) flags.add("EYEBROW LIFTED")
-                if (snapshot.puckerOn) flags.add("PUCKER DETECTED")
-                if (snapshot.gazeRightOn) flags.add("GAZE RIGHT")
-                if (snapshot.gazeLeftOn) flags.add("GAZE LEFT")
-                snapshot.latchedGazeLabel?.let { label ->
-                    if (flags.none { it == label.replace(" DETECTED!", "") }) flags.add(label)
-                }
-                if (flags.isEmpty()) {
-                    flaggedTv?.text = "FLAGGED: none"
-                    flaggedTv?.setTextColor(Color.parseColor("#8FA3C4"))
-                } else {
-                    flaggedTv?.text = "FLAGGED: ${flags.joinToString(" · ")}"
-                    flaggedTv?.setTextColor(if (snapshot.latchedGazeLabel != null) Color.parseColor("#38BDF8") else Color.parseColor("#3DDC97"))
-                }
+                flaggedTv?.text = if (flags.isEmpty()) "FLAGGED: none" else "FLAGGED: ${flags.joinToString(" · ")}"
+                flaggedTv?.setTextColor(
+                    when {
+                        snapshot.latchedGazeLabel != null -> Color.parseColor("#38BDF8")
+                        flags.isNotEmpty() -> Color.parseColor("#3DDC97")
+                        else -> Color.parseColor("#8FA3C4")
+                    }
+                )
             } else {
                 liveStatusTv?.text = "No face detected — adjust angle/lighting"
             }
-            actionTv?.text = "Last action: ${snapshot.lastActionText ?: "—"}"
+            actionTv?.text = "Last action: ${action ?: "—"}"
         }
     }
 
@@ -435,6 +456,9 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
     }
 
     override fun onCalibrationTick(step: String, remainingMs: Long, rawValue: Float) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastCalibTickAt < 80L) return
+        lastCalibTickAt = now
         runOnUiThread {
             val tv = calibRows[step] ?: return@runOnUiThread
             val title = when (step) {
