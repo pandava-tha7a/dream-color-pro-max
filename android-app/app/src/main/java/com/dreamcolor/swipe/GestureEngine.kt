@@ -245,7 +245,6 @@ class GestureEngine(private val context: Context) {
                     val categories = result?.faceBlendshapes()
                         ?.orElse(null)
                         ?.firstOrNull()
-                        ?.categories()
                         .orEmpty()
                     handleResult(landmarks, categories)
                 } finally {
