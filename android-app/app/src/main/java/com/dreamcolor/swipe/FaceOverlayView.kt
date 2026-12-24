@@ -5,7 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.view.View
-import kotlin.math.max
+import kotlin.math.min
 
 class FaceOverlayView(context: Context) : View(context) {
     companion object {
@@ -24,7 +24,7 @@ class FaceOverlayView(context: Context) : View(context) {
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#6BB8FF")
         style = Paint.Style.STROKE
-        strokeWidth = 3f
+        strokeWidth = 3.5f
     }
 
     fun setFrame(pts: List<GestureEngine.LandmarkPoint>, width: Int, height: Int) {
@@ -40,7 +40,7 @@ class FaceOverlayView(context: Context) : View(context) {
 
         val vw = width.toFloat()
         val vh = height.toFloat()
-        val scale = max(vw / frameW, vh / frameH)
+        val scale = min(vw / frameW, vh / frameH)
         val drawnW = frameW * scale
         val drawnH = frameH * scale
         val offX = (vw - drawnW) / 2f
@@ -50,7 +50,6 @@ class FaceOverlayView(context: Context) : View(context) {
             val x = offX + nx * drawnW
             return if (MIRROR_FOR_FRONT_CAMERA) vw - x else x
         }
-
         fun mapY(ny: Float): Float = offY + ny * drawnH
 
         for (p in points) {
@@ -58,7 +57,7 @@ class FaceOverlayView(context: Context) : View(context) {
         }
         for (i in KEY_POINTS) {
             val p = points.getOrNull(i) ?: continue
-            canvas.drawCircle(mapX(p.x), mapY(p.y), 6f, ringPaint)
+            canvas.drawCircle(mapX(p.x), mapY(p.y), 6.5f, ringPaint)
         }
     }
 }

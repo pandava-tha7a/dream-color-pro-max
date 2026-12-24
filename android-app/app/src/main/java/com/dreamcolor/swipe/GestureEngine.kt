@@ -31,6 +31,8 @@ class GestureEngine(private val context: Context) {
         val puckerRaw: Float = 0f,
         val gazeRightRaw: Float = 0f,
         val gazeLeftRaw: Float = 0f,
+        val browThresholdShown: Float = 0f,
+        val puckerThresholdShown: Float = 0f,
         val browOn: Boolean = false,
         val puckerOn: Boolean = false,
         val gazeRightOn: Boolean = false,
@@ -44,10 +46,19 @@ class GestureEngine(private val context: Context) {
     interface Listener {
         fun onSnapshot(snapshot: EngineSnapshot)
         fun onModelStatus(status: String, isError: Boolean)
+        fun onCalibrationTick(step: String, remainingMs: Long, rawValue: Float) {}
+        fun onCalibrationDone(step: String, stamp: String, threshold: Float) {}
     }
 
     @Volatile
     var listener: Listener? = null
+
+    @Volatile
+    var modelStatusText: String = "loading..."
+        private set
+    @Volatile
+    var modelReady: Boolean = false
+        private set
 
     private val prefs: SharedPreferences =
         context.getSharedPreferences("doom_scroller_prefs", Context.MODE_PRIVATE)
@@ -56,18 +67,17 @@ class GestureEngine(private val context: Context) {
     private val busy = AtomicBoolean(false)
 
     private var faceLandmarker: FaceLandmarker? = null
-    @Volatile private var modelReady = false
 
-    var browThreshold = 0.50f
-    var puckerThreshold = 0.50f
-    var gazeRightThreshold = 0.50f
-    var gazeLeftThreshold = 0.50f
-    var browMinHoldMs = 65L
-    var browMaxHoldMs = 1000L
-    var puckerHoldMs = 140L
-    var gazeHoldMs = 550L
+    var browThreshold = 0.26f
+    var puckerThreshold = 0.30f
+    var gazeRightThreshold = 0.40f
+    var gazeLeftThreshold = 0.40f
+    var browMinHoldMs = 50L
+    var browMaxHoldMs = 1500L
+    var puckerHoldMs = 120L
+    var gazeHoldMs = 480L
     var multiWindowMs = 900L
-    var cooldownMs = 610L
+    var cooldownMs = 550L
 
     var baselineBrow = 0f
     var baselinePucker = 0f
@@ -126,10 +136,10 @@ class GestureEngine(private val context: Context) {
     }
 
     fun loadPrefs() {
-        browThreshold = prefs.getFloat("browThreshold", 0.50f)
-        puckerThreshold = prefs.getFloat("puckerThreshold", 0.50f)
-        gazeRightThreshold = prefs.getFloat("gazeRightThreshold", 0.50f)
-        gazeLeftThreshold = prefs.getFloat("gazeLeftThreshold", 0.50f)
+        browThreshold = prefs.getFloat("browThreshold", 0.26f)
+        puckerThreshold = prefs.getFloat("puckerThreshold", 0.30f)
+        gazeRightThreshold = prefs.getFloat("gazeRightThreshold", 0.40f)
+        gazeLeftThreshold = prefs.getFloat("gazeLeftThreshold", 0.40f)
         baselineBrow = prefs.getFloat("baselineBrow", 0f)
         baselinePucker = prefs.getFloat("baselinePucker", 0f)
         baselineGazeRight = prefs.getFloat("baselineGazeRight", 0f)
@@ -171,6 +181,11 @@ class GestureEngine(private val context: Context) {
             .apply()
     }
 
+    private fun setModelStatus(text: String, isError: Boolean) {
+        modelStatusText = text
+        workerHandler.post { listener?.onModelStatus(text, isError) }
+    }
+
     private fun ensureModelLoaded() {
         try {
             val modelFile = File(context.filesDir, "face_landmarker.task")
@@ -196,10 +211,11 @@ class GestureEngine(private val context: Context) {
                 .build()
             faceLandmarker = FaceLandmarker.createFromOptions(context, options)
             modelReady = true
-            listener?.onModelStatus("Model ready", false)
+            setModelStatus("ready", false)
         } catch (e: Exception) {
             Log.e(TAG, "Model load failed", e)
-            listener?.onModelStatus("Model load failed: ${e.message}", true)
+            modelReady = false
+            setModelStatus("load failed: ${e.message}", true)
         }
     }
 
@@ -214,10 +230,6 @@ class GestureEngine(private val context: Context) {
         }
     }
 
-    fun cancelCalibration() {
-        workerHandler.post { captureStep = null }
-    }
-
     fun processBitmap(bitmap: Bitmap) {
         if (!modelReady || faceLandmarker == null || !busy.compareAndSet(false, true)) {
             bitmap.recycle()
@@ -230,10 +242,7 @@ class GestureEngine(private val context: Context) {
                 val mpImage = BitmapImageBuilder(bitmap).build()
                 val result = faceLandmarker?.detect(mpImage)
                 val landmarks = result?.faceLandmarks()?.firstOrNull().orEmpty()
-                val categories = result?.faceBlendshapes()
-                    ?.orElse(null)
-                    ?.firstOrNull()
-                    .orEmpty()
+                val categories = result?.faceBlendshapes()?.orElse(null)?.firstOrNull()?.categories().orEmpty()
                 handleResult(landmarks, categories, frameW, frameH)
             } catch (e: Exception) {
                 Log.e(TAG, "detect error", e)
@@ -296,20 +305,30 @@ class GestureEngine(private val context: Context) {
         val map = HashMap<String, Float>(categories.size)
         for (c in categories) map[c.categoryName()] = c.score()
 
-        val rawBrow = ((map["browInnerUp"] ?: 0f) + (map["browOuterUpLeft"] ?: 0f) + (map["browOuterUpRight"] ?: 0f)) / 3f
+        val browInner = map["browInnerUp"] ?: 0f
+        val browOuterL = map["browOuterUpLeft"] ?: 0f
+        val browOuterR = map["browOuterUpRight"] ?: 0f
+        val rawBrow = (browInner * 1.15f + browOuterL + browOuterR) / 3.15f
         val rawPucker = map["mouthPucker"] ?: 0f
         val rawGazeRight = ((map["eyeLookInLeft"] ?: 0f) + (map["eyeLookOutRight"] ?: 0f)) / 2f
         val rawGazeLeft = ((map["eyeLookOutLeft"] ?: 0f) + (map["eyeLookInRight"] ?: 0f)) / 2f
         val rawEyeDown = ((map["eyeLookDownLeft"] ?: 0f) + (map["eyeLookDownRight"] ?: 0f)) / 2f
 
         val geo = headGeometry(landmarks)
-        val headDown = geo != null && geo.verticalRatio > 0.58f
-        val lookingDown = rawEyeDown > 0.28f || headDown
-        val headCentered = geo == null || geo.lateralRatio <= 0.22f
+        val headDown = geo != null && geo.verticalRatio > 0.70f
+        val lookingDown = rawEyeDown > 0.55f || headDown
+        val headCentered = geo == null || geo.lateralRatio <= 0.25f
 
         val activeStep = captureStep
         if (activeStep != null) {
             val vals = floatArrayOf(rawBrow, rawPucker, rawGazeRight, rawGazeLeft)
+            val idx = when (activeStep) {
+                "neutral" -> -1
+                "brow" -> 0
+                "pucker" -> 1
+                "gazeRight" -> 2
+                else -> 3
+            }
             if (activeStep == "neutral") {
                 capN++
                 for (i in 0..3) {
@@ -317,14 +336,11 @@ class GestureEngine(private val context: Context) {
                     capMax[i] = maxOf(capMax[i], vals[i])
                 }
             } else {
-                val idx = when (activeStep) {
-                    "brow" -> 0
-                    "pucker" -> 1
-                    "gazeRight" -> 2
-                    else -> 3
-                }
                 capPeak[idx] = maxOf(capPeak[idx], vals[idx])
             }
+            val remaining = (captureEndAt - now).coerceAtLeast(0L)
+            val rawShown = if (idx >= 0) vals[idx] else rawBrow
+            listener?.onCalibrationTick(activeStep, remaining, rawShown)
             if (now >= captureEndAt) {
                 finishCaptureStep(activeStep)
                 captureStep = null
@@ -428,6 +444,8 @@ class GestureEngine(private val context: Context) {
                 puckerRaw = puckerScore,
                 gazeRightRaw = gazeRightScore,
                 gazeLeftRaw = gazeLeftScore,
+                browThresholdShown = browThreshold,
+                puckerThresholdShown = puckerThreshold,
                 browOn = browOn,
                 puckerOn = puckerOn,
                 gazeRightOn = gazeRightOn,
@@ -442,6 +460,7 @@ class GestureEngine(private val context: Context) {
 
     private fun finishCaptureStep(step: String) {
         val stamp = android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis()).toString()
+        var thresholdShown = 0f
         when (step) {
             "neutral" -> if (capN > 0) {
                 baselineBrow = capSum[0] / capN
@@ -453,29 +472,34 @@ class GestureEngine(private val context: Context) {
             "brow" -> {
                 val peak = maxOf(0f, capPeak[0] - baselineBrow)
                 val noise = maxOf(0f, capMax[0] - baselineBrow)
-                browThreshold = maxOf(noise + 0.02f, peak * 0.85f).coerceIn(0.35f, 0.95f)
+                browThreshold = maxOf(noise + 0.02f, peak * 0.80f).coerceIn(0.18f, 0.85f)
                 calibUpdatedBrow = "Done · $stamp"
+                thresholdShown = browThreshold
             }
             "pucker" -> {
                 val peak = maxOf(0f, capPeak[1] - baselinePucker)
                 val noise = maxOf(0f, capMax[1] - baselinePucker)
-                puckerThreshold = maxOf(noise + 0.02f, peak * 0.85f).coerceIn(0.40f, 0.95f)
+                puckerThreshold = maxOf(noise + 0.02f, peak * 0.80f).coerceIn(0.22f, 0.85f)
                 calibUpdatedPucker = "Done · $stamp"
+                thresholdShown = puckerThreshold
             }
             "gazeRight" -> {
                 val peak = maxOf(0f, capPeak[2] - baselineGazeRight)
                 val noise = maxOf(0f, capMax[2] - baselineGazeRight)
-                gazeRightThreshold = maxOf(noise + 0.03f, peak * 0.82f).coerceIn(0.32f, 0.90f)
+                gazeRightThreshold = maxOf(noise + 0.03f, peak * 0.80f).coerceIn(0.28f, 0.85f)
                 calibUpdatedGazeRight = "Done · $stamp"
+                thresholdShown = gazeRightThreshold
             }
             "gazeLeft" -> {
                 val peak = maxOf(0f, capPeak[3] - baselineGazeLeft)
                 val noise = maxOf(0f, capMax[3] - baselineGazeLeft)
-                gazeLeftThreshold = maxOf(noise + 0.03f, peak * 0.82f).coerceIn(0.32f, 0.90f)
+                gazeLeftThreshold = maxOf(noise + 0.03f, peak * 0.80f).coerceIn(0.28f, 0.85f)
                 calibUpdatedGazeLeft = "Done · $stamp"
+                thresholdShown = gazeLeftThreshold
             }
         }
         savePrefs()
+        listener?.onCalibrationDone(step, stamp, thresholdShown)
     }
 
     private fun updateLatch(isForward: Boolean, active: Boolean, now: Long) {

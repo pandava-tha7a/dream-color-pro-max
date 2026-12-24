@@ -27,20 +27,23 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
     private lateinit var rootContainer: LinearLayout
     private var previewView: PreviewView? = null
     private var overlayView: FaceOverlayView? = null
-    private var inZoneWithPreview = false
     private var accessibilityAutoPrompted = false
+    private var currentTab = "test"
 
     private var liveStatusTv: TextView? = null
     private var flaggedTv: TextView? = null
     private var actionTv: TextView? = null
     private var modelStatusTv: TextView? = null
+    private var flagUntil = 0L
+
+    private val calibRows = mutableMapOf<String, TextView>()
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         if (result[Manifest.permission.CAMERA] == true) {
             startCameraService()
-            if (inZoneWithPreview) GestureHub.setPreview(previewView)
+            GestureHub.setPreview(previewView)
         }
     }
 
@@ -48,13 +51,14 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
         super.onCreate(savedInstanceState)
         startListenerServiceIfNeeded()
         if (hasCameraPermission()) startCameraService() else requestNeededPermissions()
-        showHomeScreen()
+        buildMainLayout()
+        showTab("test")
     }
 
     override fun onStart() {
         super.onStart()
         engine.listener = this
-        if (inZoneWithPreview) GestureHub.setPreview(previewView)
+        GestureHub.setPreview(previewView)
     }
 
     override fun onResume() {
@@ -70,7 +74,7 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun cardBg(color: Int = Color.parseColor("#13203B"), radius: Float = 16f): GradientDrawable =
+    private fun cardBg(color: Int = Color.parseColor("#13203B"), radius: Float = 14f): GradientDrawable =
         GradientDrawable().apply {
             setColor(color)
             cornerRadius = radius * resources.displayMetrics.density
@@ -86,15 +90,6 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
         permissionLauncher.launch(perms.toTypedArray())
-    }
-
-    private fun ensureCameraPermission(): Boolean {
-        if (hasCameraPermission()) {
-            startCameraService()
-            return true
-        }
-        requestNeededPermissions()
-        return false
     }
 
     private fun startCameraService() {
@@ -130,206 +125,207 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
     private fun makeTabButton(label: String, active: Boolean, onClick: () -> Unit): Button =
         Button(this).apply {
             text = label
-            textSize = 13f
+            textSize = 12f
             isAllCaps = false
             setTextColor(if (active) Color.parseColor("#0A1128") else Color.parseColor("#EAF2FF"))
             background = GradientDrawable().apply {
                 setColor(if (active) Color.parseColor("#6BB8FF") else Color.parseColor("#13203B"))
-                cornerRadius = dp(12).toFloat()
+                cornerRadius = dp(10).toFloat()
                 setStroke(dp(1), Color.parseColor("#243B66"))
             }
             setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                marginEnd = dp(6)
             }
         }
 
-    private fun createHeader(): LinearLayout {
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(8))
-        }
-        header.addView(TextView(this).apply {
-            text = "Doom Scroller Pro Max"
-            textSize = 22f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#EAF2FF"))
-        })
-        header.addView(TextView(this).apply {
-            text = "Expression to action on your screen"
-            textSize = 13f
-            setTextColor(Color.parseColor("#6BB8FF"))
-        })
-        return header
-    }
-
-    private fun showHomeScreen() {
-        inZoneWithPreview = false
-        GestureHub.setPreview(null)
+    private fun buildMainLayout() {
         rootContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0A1128"))
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-        }
-        rootContainer.addView(createHeader())
-
-        val scroll = ScrollView(this)
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        content.addView(Button(this).apply {
-            text = "Calibration Zone"
-            textSize = 18f
-            isAllCaps = false
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#0A1128"))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#6BB8FF"))
-                cornerRadius = dp(18).toFloat()
-            }
-            setOnClickListener { showCalibrationZone() }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)).apply {
-                bottomMargin = dp(12)
-            }
-        })
-        content.addView(Button(this).apply {
-            text = "Test Zone"
-            textSize = 18f
-            isAllCaps = false
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#0A1128"))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#3DDC97"))
-                cornerRadius = dp(18).toFloat()
-            }
-            setOnClickListener { showTestZone() }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)).apply {
-                bottomMargin = dp(18)
-            }
-        })
-        content.addView(TextView(this).apply {
-            text = "• Front camera runs in the background, so YouTube and Instagram stay controllable\n" +
-                "• Eyebrow up / Gaze right → Next / +10s (OR-gate)\n" +
-                "• Mouth pucker / Gaze left → Back / -10s (OR-gate)\n" +
-                "• Multi-bursts: x2 → ±20s, x3 → ±30s, x4 → ±40s\n" +
-                "• Auto YouTube ad Skip button clicking\n" +
-                "• AD ON SCREEN mode → Skip on any gesture"
-            textSize = 13f
-            setTextColor(Color.parseColor("#8FA3C4"))
-            setLineSpacing(4f, 1f)
-            setPadding(dp(6), dp(6), dp(6), dp(20))
-        })
-        scroll.addView(content)
-        rootContainer.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        setContentView(rootContainer)
-    }
-
-    private fun createZoneTabs(current: String): LinearLayout {
-        val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(14), dp(6), dp(14), dp(10))
+            setBackgroundColor(Color.parseColor("#0A1128"))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
         }
-        row.addView(makeTabButton("Calibration Zone", current == "calib") { showCalibrationZone() })
-        row.addView(makeTabButton("Test Zone", current == "test") { showTestZone() })
-        return row
-    }
 
-    private fun createCameraCard(): LinearLayout {
-        val frame = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240)).apply {
-                bottomMargin = dp(12)
+        // LEFT PANE: big camera preview (4:3 letterboxed, uncropped)
+        val leftPane = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.35f).apply {
+                marginEnd = dp(10)
             }
-            background = cardBg()
+        }
+        val camFrame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            background = cardBg(Color.parseColor("#050914"), 14f)
         }
         val pv = PreviewView(this).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            scaleType = PreviewView.ScaleType.FILL_CENTER
+            scaleType = PreviewView.ScaleType.FIT_CENTER
         }
         val ov = FaceOverlayView(this).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
-        frame.addView(pv)
-        frame.addView(ov)
+        camFrame.addView(pv)
+        camFrame.addView(ov)
         previewView = pv
         overlayView = ov
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(frame)
-        }
-    }
+        leftPane.addView(camFrame)
 
-    private fun showCalibrationZone() {
-        inZoneWithPreview = true
-        rootContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0A1128"))
+        val leftBottom = TextView(this).apply {
+            text = "Doom Scroller Pro Max · Expression to action on your screen"
+            textSize = 11f
+            setTextColor(Color.parseColor("#8FA3C4"))
+            setPadding(dp(4), dp(4), dp(4), 0)
         }
-        rootContainer.addView(createZoneTabs("calib"))
+        leftPane.addView(leftBottom)
 
-        val scroll = ScrollView(this)
+        // RIGHT PANE: scrollable controls
+        val rightPane = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        tabRow.addView(makeTabButton("Calibration", currentTab == "calib") { showTab("calib") })
+        tabRow.addView(makeTabButton("Test", currentTab == "test") { showTab("test") })
+        rightPane.addView(tabRow)
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(4), dp(14), dp(20))
         }
-        content.addView(createCameraCard())
+        buildTestPanel(content)
+        rightPane.addView(scroll)
 
+        // We'll fill scroll content dynamically in showTab; store scroll & content via tags
+        scroll.tag = "rightScroll"
+        content.tag = "rightContent"
+        scroll.addView(content)
+
+        rootContainer.addView(leftPane)
+        rootContainer.addView(rightPane)
+        setContentView(rootContainer)
+
+        if (hasCameraPermission()) GestureHub.setPreview(previewView)
+    }
+
+    private fun rightContent(): LinearLayout? =
+        rootContainer.findViewWithTag<ScrollView>("rightScroll")?.findViewWithTag("rightContent")
+
+    private fun showTab(tab: String) {
+        currentTab = tab
+        // update tab row buttons text/colors via re-build? simplest: rebuild right scroll content
+        val scroll = rootContainer.findViewWithTag<ScrollView>("rightScroll") ?: return
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (tab == "calib") buildCalibPanel(content) else buildTestPanel(content)
+        scroll.removeAllViews()
+        scroll.addView(content)
+    }
+
+    private fun buildTestPanel(parent: LinearLayout) {
+        liveStatusTv = TextView(this).apply {
+            text = "Waiting for face..."
+            textSize = 12f
+            setTextColor(Color.parseColor("#8FA3C4"))
+            setLineSpacing(2f, 1f)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        flaggedTv = TextView(this).apply {
+            text = "FLAGGED: none"
+            textSize = 17f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#6BB8FF"))
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+        }
+        actionTv = TextView(this).apply {
+            text = "Last action: —"
+            textSize = 14f
+            setTextColor(Color.parseColor("#3DDC97"))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        modelStatusTv = TextView(this).apply {
+            text = "Model: ${if (engine.modelReady) "ready" else engine.modelStatusText}"
+            textSize = 11f
+            setTextColor(if (engine.modelReady) Color.parseColor("#3DDC97") else Color.parseColor("#FFB454"))
+            setPadding(dp(4), dp(2), dp(4), dp(6))
+        }
+        parent.addView(liveStatusTv)
+        parent.addView(flaggedTv)
+        parent.addView(actionTv)
+        parent.addView(modelStatusTv)
+        addModeAndGates(parent)
+    }
+
+    private fun buildCalibPanel(parent: LinearLayout) {
+        calibRows.clear()
         val steps = listOf(
-            Triple("neutral", "1. Neutral Face") { engine.calibUpdatedNeutral },
-            Triple("brow", "2. Eyebrow Up") { engine.calibUpdatedBrow },
-            Triple("pucker", "3. Mouth Pucker") { engine.calibUpdatedPucker },
-            Triple("gazeRight", "4. Gaze Right") { engine.calibUpdatedGazeRight },
-            Triple("gazeLeft", "5. Gaze Left") { engine.calibUpdatedGazeLeft }
+            Triple("neutral", "1. Neutral Face", { engine.calibUpdatedNeutral }),
+            Triple("brow", "2. Eyebrow Up", { engine.calibUpdatedBrow }),
+            Triple("pucker", "3. Mouth Pucker", { engine.calibUpdatedPucker }),
+            Triple("gazeRight", "4. Gaze Right", { engine.calibUpdatedGazeRight }),
+            Triple("gazeLeft", "5. Gaze Left", { engine.calibUpdatedGazeLeft })
         )
         for ((key, title, statusGetter) in steps) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 background = cardBg()
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setPadding(dp(10), dp(8), dp(10), dp(8))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(8)
+                    bottomMargin = dp(6)
                 }
             }
             val tv = TextView(this).apply {
                 text = "$title\n${statusGetter()}"
-                textSize = 14f
+                textSize = 12.5f
                 setTextColor(Color.parseColor("#EAF2FF"))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             val btn = Button(this).apply {
                 text = "Calibrate"
                 isAllCaps = false
-                textSize = 12f
+                textSize = 11f
                 setTextColor(Color.parseColor("#0A1128"))
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#6BB8FF"))
-                    cornerRadius = dp(10).toFloat()
+                    cornerRadius = dp(8).toFloat()
                 }
                 setOnClickListener {
                     engine.startCalibrationStep(key, 2000L)
-                    tv.text = "$title\nCapturing 2s..."
+                    tv.text = "$title\nStarting..."
                 }
             }
+            calibRows[key] = tv
             row.addView(tv)
             row.addView(btn)
-            content.addView(row)
+            parent.addView(row)
         }
+        addModeAndGates(parent)
+    }
 
-        content.addView(TextView(this).apply {
-            text = "GESTURE → ACTION MAPPING (OR-GATES)"
-            textSize = 12f
+    private fun addModeAndGates(parent: LinearLayout) {
+        val header = TextView(this).apply {
+            text = "GESTURE → ACTION (OR-GATES)"
+            textSize = 11f
             setTextColor(Color.parseColor("#8FA3C4"))
-            setPadding(0, dp(10), 0, dp(6))
-        })
+            setPadding(dp(4), dp(8), dp(4), dp(4))
+        }
+        parent.addView(header)
 
-        fun addToggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
+        fun addToggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(8), dp(6), dp(8), dp(6))
+                setPadding(dp(6), dp(5), dp(6), dp(5))
             }
             val tv = TextView(this).apply {
                 text = label
-                textSize = 14f
+                textSize = 13f
                 setTextColor(Color.parseColor("#EAF2FF"))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
@@ -355,126 +351,105 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
             }
             row.addView(tv)
             row.addView(btn)
-            return row
+            parent.addView(row)
         }
 
-        val mapBox = LinearLayout(this).apply {
+        val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardBg()
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = cardBg(Color.parseColor("#13203B"), 10f)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        mapBox.addView(addToggle("Forward: Eyebrow Up", engine.forwardBrow) { engine.forwardBrow = it; engine.savePrefs() })
-        mapBox.addView(addToggle("Forward: Gaze Right", engine.forwardGazeRight) { engine.forwardGazeRight = it; engine.savePrefs() })
-        mapBox.addView(addToggle("Backward: Mouth Pucker", engine.backwardPucker) { engine.backwardPucker = it; engine.savePrefs() })
-        mapBox.addView(addToggle("Backward: Gaze Left", engine.backwardGazeLeft) { engine.backwardGazeLeft = it; engine.savePrefs() })
-        content.addView(mapBox)
+        addToggleTo(box, "Forward: Eyebrow Up", engine.forwardBrow) { engine.forwardBrow = it; engine.savePrefs() }
+        addToggleTo(box, "Forward: Gaze Right", engine.forwardGazeRight) { engine.forwardGazeRight = it; engine.savePrefs() }
+        addToggleTo(box, "Backward: Mouth Pucker", engine.backwardPucker) { engine.backwardPucker = it; engine.savePrefs() }
+        addToggleTo(box, "Backward: Gaze Left", engine.backwardGazeLeft) { engine.backwardGazeLeft = it; engine.savePrefs() }
+        parent.addView(box)
 
         val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
-        }
-        modeRow.addView(makeTabButton("S · Short", engine.contentMode == "short") {
-            engine.contentMode = "short"; engine.savePrefs(); showCalibrationZone()
-        })
-        modeRow.addView(makeTabButton("L · Long", engine.contentMode == "long") {
-            engine.contentMode = "long"; engine.savePrefs(); showCalibrationZone()
-        })
-        modeRow.addView(makeTabButton("A · Ad: ${if (engine.adMode) "ON" else "OFF"}", engine.adMode) {
-            engine.adMode = !engine.adMode; engine.savePrefs(); showCalibrationZone()
-        })
-        content.addView(modeRow)
-
-        scroll.addView(content)
-        rootContainer.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        setContentView(rootContainer)
-        if (ensureCameraPermission()) GestureHub.setPreview(previewView)
-    }
-
-    private fun showTestZone() {
-        inZoneWithPreview = true
-        rootContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0A1128"))
-        }
-        rootContainer.addView(createZoneTabs("test"))
-
-        val scroll = ScrollView(this)
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(4), dp(14), dp(20))
-        }
-        content.addView(createCameraCard())
-
-        val statusCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg()
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
-            }
-        }
-        liveStatusTv = TextView(this).apply {
-            text = "Live values: waiting for face..."
-            textSize = 13f
-            setTextColor(Color.parseColor("#8FA3C4"))
-            setLineSpacing(3f, 1f)
-        }
-        flaggedTv = TextView(this).apply {
-            text = "FLAGGED: none"
-            textSize = 16f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#6BB8FF"))
             setPadding(0, dp(8), 0, dp(4))
         }
-        actionTv = TextView(this).apply {
-            text = "Last action: —"
-            textSize = 14f
-            setTextColor(Color.parseColor("#3DDC97"))
-        }
-        statusCard.addView(liveStatusTv)
-        statusCard.addView(flaggedTv)
-        statusCard.addView(actionTv)
-        content.addView(statusCard)
+        modeRow.addView(makeTabButton("S · Short", engine.contentMode == "short") {
+            engine.contentMode = "short"; engine.savePrefs(); showTab(currentTab)
+        })
+        modeRow.addView(makeTabButton("L · Long", engine.contentMode == "long") {
+            engine.contentMode = "long"; engine.savePrefs(); showTab(currentTab)
+        })
+        modeRow.addView(makeTabButton("A · Ad: ${if (engine.adMode) "ON" else "OFF"}", engine.adMode) {
+            engine.adMode = !engine.adMode; engine.savePrefs(); showTab(currentTab)
+        })
+        parent.addView(modeRow)
+    }
 
-        modelStatusTv = TextView(this).apply {
-            text = "Model: loading..."
-            textSize = 12f
-            setTextColor(Color.parseColor("#8FA3C4"))
+    private fun addToggleTo(parent: LinearLayout, label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(5), dp(6), dp(5))
         }
-        content.addView(modelStatusTv)
-
-        scroll.addView(content)
-        rootContainer.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        setContentView(rootContainer)
-        if (ensureCameraPermission()) GestureHub.setPreview(previewView)
+        val tv = TextView(this).apply {
+            text = label
+            textSize = 13f
+            setTextColor(Color.parseColor("#EAF2FF"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        var isOn = checked
+        val btn = Button(this).apply {
+            text = if (isOn) "ON" else "OFF"
+            isAllCaps = false
+            setTextColor(if (isOn) Color.parseColor("#0A1128") else Color.parseColor("#8FA3C4"))
+            background = GradientDrawable().apply {
+                setColor(if (isOn) Color.parseColor("#3DDC97") else Color.parseColor("#182A4A"))
+                cornerRadius = dp(8).toFloat()
+            }
+        }
+        btn.setOnClickListener {
+            isOn = !isOn
+            btn.text = if (isOn) "ON" else "OFF"
+            btn.setTextColor(if (isOn) Color.parseColor("#0A1128") else Color.parseColor("#8FA3C4"))
+            btn.background = GradientDrawable().apply {
+                setColor(if (isOn) Color.parseColor("#3DDC97") else Color.parseColor("#182A4A"))
+                cornerRadius = dp(8).toFloat()
+            }
+            onChange(isOn)
+        }
+        row.addView(tv)
+        row.addView(btn)
+        parent.addView(row)
     }
 
     override fun onSnapshot(snapshot: GestureEngine.EngineSnapshot) {
         runOnUiThread {
             overlayView?.setFrame(snapshot.landmarks, snapshot.frameWidth, snapshot.frameHeight)
+            if (currentTab != "test") return@runOnUiThread
+            val now = System.currentTimeMillis()
+            if (snapshot.browOn || snapshot.puckerOn || snapshot.gazeRightOn || snapshot.gazeLeftOn || snapshot.latchedGazeLabel != null) {
+                flagUntil = now + 1200L
+            }
             if (snapshot.faceDetected) {
-                liveStatusTv?.text = "Brow %.2f · Pucker %.2f · GazeR %.2f · GazeL %.2f%s".format(
-                    snapshot.browRaw, snapshot.puckerRaw, snapshot.gazeRightRaw, snapshot.gazeLeftRaw,
-                    if (snapshot.lookingDownSuppressed) "\n(Looking down — eyebrow suppressed)" else ""
+                liveStatusTv?.text = "Brow %.2f (thr %.2f) · Pucker %.2f (thr %.2f)\nGazeR %.2f · GazeL %.2f%s".format(
+                    snapshot.browRaw, snapshot.browThresholdShown,
+                    snapshot.puckerRaw, snapshot.puckerThresholdShown,
+                    snapshot.gazeRightRaw, snapshot.gazeLeftRaw,
+                    if (snapshot.lookingDownSuppressed) " · looking down" else ""
                 )
                 val flags = mutableListOf<String>()
-                if (snapshot.browOn) flags.add("EYEBROW LIFTED")
+                if (snapshot.browOn || now < flagUntil && snapshot.browRaw >= snapshot.browThresholdShown) flags.add("EYEBROW LIFTED")
                 if (snapshot.puckerOn) flags.add("PUCKER DETECTED")
                 if (snapshot.gazeRightOn) flags.add("GAZE RIGHT")
                 if (snapshot.gazeLeftOn) flags.add("GAZE LEFT")
                 snapshot.latchedGazeLabel?.let { label ->
                     if (flags.none { it == label.replace(" DETECTED!", "") }) flags.add(label)
                 }
-                flaggedTv?.text = if (flags.isEmpty()) "FLAGGED: none" else "FLAGGED: ${flags.joinToString(" · ")}"
-                flaggedTv?.setTextColor(
-                    when {
-                        snapshot.latchedGazeLabel != null -> Color.parseColor("#38BDF8")
-                        flags.isNotEmpty() -> Color.parseColor("#3DDC97")
-                        else -> Color.parseColor("#8FA3C4")
-                    }
-                )
+                if (flags.isEmpty()) {
+                    flaggedTv?.text = "FLAGGED: none"
+                    flaggedTv?.setTextColor(Color.parseColor("#8FA3C4"))
+                } else {
+                    flaggedTv?.text = "FLAGGED: ${flags.joinToString(" · ")}"
+                    flaggedTv?.setTextColor(if (snapshot.latchedGazeLabel != null) Color.parseColor("#38BDF8") else Color.parseColor("#3DDC97"))
+                }
             } else {
-                liveStatusTv?.text = "No face detected — check lighting and camera"
+                liveStatusTv?.text = "No face detected — adjust angle/lighting"
             }
             actionTv?.text = "Last action: ${snapshot.lastActionText ?: "—"}"
         }
@@ -484,6 +459,35 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
         runOnUiThread {
             modelStatusTv?.text = "Model: $status"
             modelStatusTv?.setTextColor(if (isError) Color.parseColor("#FF6B6B") else Color.parseColor("#3DDC97"))
+        }
+    }
+
+    override fun onCalibrationTick(step: String, remainingMs: Long, rawValue: Float) {
+        runOnUiThread {
+            val tv = calibRows[step] ?: return@runOnUiThread
+            val title = when (step) {
+                "neutral" -> "1. Neutral Face"
+                "brow" -> "2. Eyebrow Up"
+                "pucker" -> "3. Mouth Pucker"
+                "gazeRight" -> "4. Gaze Right"
+                else -> "5. Gaze Left"
+            }
+            tv.text = "$title\nCapturing %.1fs · raw %.2f".format(remainingMs / 1000f, rawValue)
+        }
+    }
+
+    override fun onCalibrationDone(step: String, stamp: String, threshold: Float) {
+        runOnUiThread {
+            val tv = calibRows[step] ?: return@runOnUiThread
+            val title = when (step) {
+                "neutral" -> "1. Neutral Face"
+                "brow" -> "2. Eyebrow Up"
+                "pucker" -> "3. Mouth Pucker"
+                "gazeRight" -> "4. Gaze Right"
+                else -> "5. Gaze Left"
+            }
+            val extra = if (threshold > 0f) " · thr %.2f".format(threshold) else ""
+            tv.text = "$title\nDone · $stamp$extra"
         }
     }
 }
