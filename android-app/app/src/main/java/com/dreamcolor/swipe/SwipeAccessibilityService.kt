@@ -465,7 +465,8 @@ class SwipeAccessibilityService : AccessibilityService() {
             .filterNotNull()
             .any { value ->
                 val normalized = value.trim().replace(WHITESPACE_REGEX, " ")
-                SKIP_LABEL_REGEX.containsMatchIn(normalized)
+                normalized.equals("skip", ignoreCase = true) ||
+                    SKIP_LABEL_REGEX.containsMatchIn(normalized)
             }
     }
 
