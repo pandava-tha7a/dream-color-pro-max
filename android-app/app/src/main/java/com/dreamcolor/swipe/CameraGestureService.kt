@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.util.Size
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.IBinder
@@ -67,7 +68,7 @@ class CameraGestureService : Service() {
         lifecycleOwner.start()
 
         analysis = ImageAnalysis.Builder()
-            .setTargetAspectRatio(AspectRatio.RATIO_4_3)
+            .setTargetResolution(Size(480, 360))
             .setTargetRotation(currentRotation())
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
@@ -127,10 +128,19 @@ class CameraGestureService : Service() {
                 raw
             } else {
                 val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, false)
                     .also { raw.recycle() }
             }
-            gestureEngine.processBitmap(upright)
+            // Keep MediaPipe input small. Scaling is done before enqueueing so stale,
+            // expensive full-resolution frames never enter the inference worker.
+            val maxWidth = 480
+            val analysisBitmap = if (upright.width > maxWidth) {
+                val targetHeight = (upright.height * (maxWidth.toFloat() / upright.width)).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(upright, maxWidth, targetHeight, false).also {
+                    if (it !== upright) upright.recycle()
+                }
+            } else upright
+            gestureEngine.processBitmap(analysisBitmap)
         } catch (e: Exception) {
             Log.e(TAG, "Frame conversion failed", e)
         } finally {

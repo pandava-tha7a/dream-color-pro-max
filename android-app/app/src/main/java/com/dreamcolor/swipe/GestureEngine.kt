@@ -80,7 +80,7 @@ class GestureEngine(private val context: Context) {
     var puckerHoldMs = 120L
     var gazeHoldMs = 480L
     var multiWindowMs = 900L
-    var cooldownMs = 550L
+    var cooldownMs = 150L
 
     var baselineBrow = 0f
     var baselinePucker = 0f
@@ -110,6 +110,9 @@ class GestureEngine(private val context: Context) {
 
     private var browActive = false
     private var browStart = 0L
+    private var browCandidateFrames = 0
+    private var browReleaseFrames = 0
+    private var browFired = false
     private var puckerActive = false
     private var puckerStart = 0L
     private var puckerFired = false
@@ -248,10 +251,11 @@ class GestureEngine(private val context: Context) {
                 val result = faceLandmarker?.detect(mpImage)
                 val landmarks = result?.faceLandmarks()?.firstOrNull().orEmpty()
                 val categories = result?.faceBlendshapes()?.orElse(null)?.firstOrNull().orEmpty()
+                // The camera service already supplies a small analysis bitmap. Make an
+                // independent preview copy: createScaledBitmap may return the input when
+                // dimensions match, which would otherwise be recycled in finally below.
                 if (hasListener && listener != null) {
-                    val targetW = min(480, frameW).coerceAtLeast(1)
-                    val targetH = ((targetW.toFloat() * frameH) / frameW).toInt().coerceAtLeast(1)
-                    previewCopy = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                    previewCopy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
                 }
                 handleResult(landmarks, categories, frameW, frameH, previewCopy)
             } catch (e: Exception) {
@@ -371,11 +375,42 @@ class GestureEngine(private val context: Context) {
         val gazeLeftScore = (rawGazeLeft - baselineGazeLeft).coerceIn(0f, 1f)
 
         val browEligible = !lookingDown && !mouthWideOpen && outerBrow >= 0.08f
+        val browReleaseThreshold = browThreshold * 0.58f
         if (!browEligible) {
             browActive = false
+            browCandidateFrames = 0
+            browReleaseFrames = 0
             browStart = 0L
+            // A suppressed pose is not a valid release gesture; clear the activation
+            // only after suppression, so returning upright cannot replay an old raise.
+            browFired = false
         } else {
-            browActive = if (browActive) browScore >= browThreshold * 0.65f else browScore >= browThreshold
+            browActive = if (browActive) browScore >= browReleaseThreshold
+                         else browScore >= browThreshold
+            if (browActive) {
+                browReleaseFrames = 0
+                if (!browFired) {
+                    browCandidateFrames++
+                    if (browCandidateFrames >= 2) {
+                        browFired = true
+                        browStart = now
+                        if (forwardBrow) triggerDirection(true, "EYEBROW", now)
+                    }
+                }
+            } else {
+                browCandidateFrames = 0
+                if (browFired) {
+                    browReleaseFrames++
+                    if (browReleaseFrames >= 2) {
+                        browFired = false
+                        browReleaseFrames = 0
+                        browStart = 0L
+                    }
+                } else {
+                    browReleaseFrames = 0
+                    browStart = 0L
+                }
+            }
         }
         val browOn = browActive
 
@@ -397,22 +432,6 @@ class GestureEngine(private val context: Context) {
 
         updateLatch(true, forwardActive, now)
         updateLatch(false, backwardActive, now)
-
-        if (forwardBrow) {
-            if (!browOn) {
-                if (browStart > 0L && !lookingDown && !mouthWideOpen) {
-                    val dur = now - browStart
-                    if (dur >= browMinHoldMs && dur <= browMaxHoldMs) {
-                        triggerDirection(true, "EYEBROW", now)
-                    }
-                }
-                browStart = 0L
-            } else if (browStart == 0L) {
-                browStart = now
-            } else if (browStart > 0L && now - browStart > browMaxHoldMs) {
-                browStart = -1L
-            }
-        }
 
         if (backwardPucker && puckerOn && !puckerFired && now - puckerStart >= puckerHoldMs) {
             puckerFired = true
@@ -554,21 +573,15 @@ class GestureEngine(private val context: Context) {
             backwardReleaseAt = 0L
         }
 
-        val within = now - (if (isForward) lastForwardTime else lastBackwardTime) <= multiWindowMs
-        if (isForward) {
-            forwardBurst = if (within) forwardBurst + 1 else 1
-            lastForwardTime = now
-        } else {
-            backwardBurst = if (within) backwardBurst + 1 else 1
-            lastBackwardTime = now
-        }
-        val count = if (isForward) forwardBurst else backwardBurst
+        // Never accumulate short-form actions. One activation maps to one command.
+        // The activation latch above handles hold/repeat; this small debounce only
+        // protects against noisy opposing detections arriving on adjacent frames.
         if (now - lastCommandTime < cooldownMs) return
         lastCommandTime = now
 
         val svc = SwipeAccessibilityService.instance
         val mode = if (adMode) "ad" else contentMode
-        val resultText = svc?.handleGestureDirection(isForward, count, adMode, mode)
+        val resultText = svc?.handleGestureDirection(isForward, 1, adMode, mode)
             ?: "$label → service unavailable"
         lastActionText = resultText
     }

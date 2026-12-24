@@ -23,6 +23,7 @@ class SwipeAccessibilityService : AccessibilityService() {
     private class ScreenScan {
         var hasShortMarker = false
         var hasLongPlayerMarker = false
+        var hasLongControlsMarker = false
         var largestPlayerBounds: Rect? = null
         var largestPlayerArea = 0L
     }
@@ -216,10 +217,10 @@ class SwipeAccessibilityService : AccessibilityService() {
             mode == "short" -> "short"
             mode == "long" -> "long"
             else -> {
+                // Strong Shorts/Reels evidence always wins over generic player evidence.
                 when {
-                    short && !long -> "short"
-                    long && !short -> "long"
-                    short && long -> "short"
+                    short -> "short"
+                    long -> "long"
                     else -> "none"
                 }
             }
@@ -372,34 +373,26 @@ class SwipeAccessibilityService : AccessibilityService() {
                 val pb = scan.largestPlayerBounds
                 val verticalPlayer = pb != null &&
                     pb.height() >= metrics.heightPixels * 0.50f &&
-                    pb.height() > pb.width() * 1.15f &&
+                    pb.height() > pb.width() * 1.12f &&
                     pb.width() >= metrics.widthPixels * 0.30f
-                val landscapePlayer = pb != null &&
-                    pb.width() >= metrics.widthPixels * 0.35f &&
-                    pb.width() > pb.height() * 1.15f
+                val landscapeOrWidePlayer = pb != null &&
+                    pb.width() >= metrics.widthPixels * 0.55f &&
+                    pb.width() > pb.height() * 1.12f
+                val substantialPlayer = pb != null &&
+                    pb.width() >= metrics.widthPixels * 0.45f &&
+                    pb.height() >= metrics.heightPixels * 0.20f
 
                 when {
-                    scan.hasShortMarker && !scan.hasLongPlayerMarker -> {
-                        shortForm = true
-                    }
-                    scan.hasLongPlayerMarker && !scan.hasShortMarker -> {
-                        longForm = true
-                    }
-                    scan.hasShortMarker && scan.hasLongPlayerMarker -> {
-                        if (verticalPlayer && !landscapePlayer) shortForm = true else longForm = true
-                    }
-                    verticalPlayer && !landscapePlayer -> {
-                        shortForm = true
-                    }
-                    landscapePlayer -> {
-                        longForm = true
-                    }
-                    else -> {
-                        // Fallback for Instagram/TikTok vertical feeds if no explicit markers seen
-                        if (pkg == "com.instagram.android" || pkg == "com.zhiliaoapp.musically" || pkg == "com.ss.android.ugc.trill") {
-                            shortForm = true
-                        }
-                    }
+                    // Shorts/Reels IDs and vertical full-screen player geometry outrank
+                    // watch-player descendants and all generic rendering surfaces.
+                    scan.hasShortMarker -> shortForm = true
+                    verticalPlayer -> shortForm = true
+                    scan.hasLongPlayerMarker && substantialPlayer -> longForm = true
+                    landscapeOrWidePlayer && (scan.hasLongControlsMarker || scan.hasLongPlayerMarker) -> longForm = true
+                    // Instagram/TikTok open on their vertical feed by default. Do not
+                    // apply this fallback to YouTube, where home and watch screens differ.
+                    pkg == "com.instagram.android" || pkg == "com.zhiliaoapp.musically" ||
+                        pkg == "com.ss.android.ugc.trill" -> shortForm = true
                 }
             }
             screenState = ScreenState(pkg, shortForm, longForm, scan.largestPlayerBounds, SystemClock.uptimeMillis())
@@ -425,25 +418,38 @@ class SwipeAccessibilityService : AccessibilityService() {
             node.getBoundsInScreen(bounds)
             val area = bounds.width().toLong() * bounds.height()
 
-            if (viewId.contains("reel") || viewId.contains("shorts_player") ||
-                viewId.contains("shorts_container") || viewId.contains("shorts_feed") ||
-                viewId.contains("clips_viewer") || viewId.contains("short_form") ||
-                className.contains("reel")
-            ) {
-                if (bounds.height() >= screenHeight * 0.35f || area >= (screenWidth.toLong() * screenHeight * 0.25)) {
-                    scan.hasShortMarker = true
-                }
+            val shortId = listOf(
+                "reel_watch_fragment_root", "reel_recycler", "reel_player", "shorts_player",
+                "shorts_container", "shorts_feed", "clips_viewer", "short_form", "shorts"
+            ).any { viewId.contains(it) } || className.contains("reel") || className.contains("shorts")
+            if (shortId && (bounds.height() >= screenHeight * 0.30f ||
+                    area >= (screenWidth.toLong() * screenHeight * 0.20f))) {
+                scan.hasShortMarker = true
             }
-            if (viewId.contains("watch_player") || viewId.contains("player_controls") ||
+
+            // SurfaceView/TextureView are only rendering primitives. They occur in
+            // Shorts too and must never independently classify a screen as long-form.
+            val longPlayerId = viewId.contains("watch_player") ||
                 viewId.contains("watch_fragment") || viewId.contains("player_fragment") ||
-                viewId.contains("fullscreen") || className.contains("surfaceview") ||
-                className.contains("textureview") || className.contains("playerview")
-            ) {
-                if (bounds.width() >= screenWidth * 0.25f && bounds.height() >= screenHeight * 0.18f) {
-                    scan.hasLongPlayerMarker = true
-                }
+                viewId.contains("video_player") || viewId.contains("player_view_container")
+            val longControlsId = viewId.contains("player_controls") || viewId.contains("player_control") ||
+                viewId.contains("progress_bar") || viewId.contains("seek_bar") ||
+                viewId.contains("time_bar") || viewId.contains("video_progress") ||
+                viewId.contains("watch_controls") || className.contains("playercontrol")
+            if (longPlayerId && bounds.width() >= screenWidth * 0.25f &&
+                bounds.height() >= screenHeight * 0.18f) {
+                scan.hasLongPlayerMarker = true
             }
-            if (bounds.width() >= screenWidth * 0.25f && bounds.height() >= screenHeight * 0.15f && area > scan.largestPlayerArea) {
+            if (longControlsId && bounds.width() >= screenWidth * 0.20f &&
+                bounds.height() >= screenHeight * 0.015f) {
+                scan.hasLongControlsMarker = true
+            }
+            val isVideoSurface = className.contains("surfaceview") ||
+                className.contains("textureview") || className.contains("playerview") ||
+                viewId.contains("player") || viewId.contains("video") ||
+                viewId.contains("reel") || viewId.contains("shorts")
+            if (isVideoSurface && bounds.width() >= screenWidth * 0.25f &&
+                bounds.height() >= screenHeight * 0.15f && area > scan.largestPlayerArea) {
                 scan.largestPlayerArea = area
                 scan.largestPlayerBounds = Rect(bounds)
             }
@@ -597,14 +603,17 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     private fun dispatchSwipe(startAtBottom: Boolean) {
         val m = resources.displayMetrics
-        val cx = m.widthPixels * 0.5f
-        val up = m.heightPixels * 0.25f
-        val low = m.heightPixels * 0.75f
+        // Stay well left of YouTube's right-side Like rail. A long, fast stroke
+        // is much less likely to be interpreted as a tap than the old center swipe.
+        val x = m.widthPixels * 0.35f
+        val top = m.heightPixels * 0.15f
+        val bottom = m.heightPixels * 0.85f
         val path = Path().apply {
-            moveTo(cx, if (startAtBottom) low else up)
-            lineTo(cx, if (startAtBottom) up else low)
+            moveTo(x, if (startAtBottom) bottom else top)
+            lineTo(x, if (startAtBottom) top else bottom)
         }
-        dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 250)).build(), null, null)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 120L)
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, mainHandler)
     }
 
     private fun dispatchSeekDoubleTap(x: Float, y: Float, forward: Boolean, onDone: (String, Boolean, String) -> Unit) {
