@@ -130,8 +130,8 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
                 setStroke(dp(1), Color.parseColor("#243B66"))
             }
             setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-                marginEnd = dp(6)
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                marginEnd = dp(4)
             }
         }
 
@@ -173,8 +173,8 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
         }
         val tabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)).apply {
-                bottomMargin = dp(8)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)).apply {
+                bottomMargin = dp(6)
             }
         }
         tabRow.addView(makeTabButton("Calibration", currentTab == "calib") { showTab("calib") })
@@ -204,7 +204,6 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
         if (tab == "calib") buildCalibPanel(content) else buildTestPanel(content)
         scroll.removeAllViews()
         scroll.addView(content)
-        // update tab button visual state by re-creating tabRow? easiest: rebuild full layout? Instead find tabRow? Simpler: leave; or toggle via tags
     }
 
     private fun buildTestPanel(parent: LinearLayout) {
@@ -255,9 +254,9 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 background = cardBg()
-                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setPadding(dp(10), dp(7), dp(10), dp(7))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(6)
+                    bottomMargin = dp(5)
                 }
             }
             val tv = TextView(this).apply {
@@ -293,14 +292,14 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
             text = "GESTURE → ACTION (OR-GATES)"
             textSize = 11f
             setTextColor(Color.parseColor("#8FA3C4"))
-            setPadding(dp(4), dp(8), dp(4), dp(4))
+            setPadding(dp(4), dp(6), dp(4), dp(3))
         }
         parent.addView(header)
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg(Color.parseColor("#13203B"), 10f)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(4), dp(3), dp(4), dp(3))
         }
         addToggleTo(box, "Forward: Eyebrow Up", engine.forwardBrow) { engine.forwardBrow = it; engine.savePrefs() }
         addToggleTo(box, "Forward: Gaze Right", engine.forwardGazeRight) { engine.forwardGazeRight = it; engine.savePrefs() }
@@ -308,27 +307,56 @@ class MainActivity : ComponentActivity(), GestureEngine.Listener {
         addToggleTo(box, "Backward: Gaze Left", engine.backwardGazeLeft) { engine.backwardGazeLeft = it; engine.savePrefs() }
         parent.addView(box)
 
-        val modeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, dp(4))
+        val modeHeader = TextView(this).apply {
+            text = "MODE (AUTO switches Shorts ↔ Long automatically)"
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#8FA3C4"))
+            setPadding(dp(4), dp(8), dp(4), dp(3))
         }
-        modeRow.addView(makeTabButton("S · Short", engine.contentMode == "short") {
-            engine.contentMode = "short"; engine.savePrefs(); showTab(currentTab)
+        parent.addView(modeHeader)
+
+        val modeRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(2))
+        }
+        modeRow1.addView(makeTabButton("AUTO", engine.contentMode == "auto") {
+            engine.contentMode = "auto"; engine.savePrefs(); showTab(currentTab)
         })
-        modeRow.addView(makeTabButton("L · Long", engine.contentMode == "long") {
-            engine.contentMode = "long"; engine.savePrefs(); showTab(currentTab)
-        })
-        modeRow.addView(makeTabButton("A · Ad: ${if (engine.adMode) "ON" else "OFF"}", engine.adMode) {
+        modeRow1.addView(makeTabButton("A · Ad: ${if (engine.adMode) "ON" else "OFF"}", engine.adMode) {
             engine.adMode = !engine.adMode; engine.savePrefs(); showTab(currentTab)
         })
-        parent.addView(modeRow)
+        parent.addView(modeRow1)
+
+        val modeRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        modeRow2.addView(makeTabButton("S · Short", engine.contentMode == "short") {
+            engine.contentMode = "short"; engine.savePrefs(); showTab(currentTab)
+        })
+        modeRow2.addView(makeTabButton("L · Long", engine.contentMode == "long") {
+            engine.contentMode = "long"; engine.savePrefs(); showTab(currentTab)
+        })
+        parent.addView(modeRow2)
+
+        val modeInfo = TextView(this).apply {
+            text = when (engine.contentMode) {
+                "auto" -> "Auto: Shorts/Reels → swipe · Video → ±10s · no manual switching"
+                "short" -> "Forced SHORT: all gestures swipe"
+                else -> "Forced LONG: all gestures seek ±10s"
+            }
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#6BB8FF"))
+            setPadding(dp(4), dp(2), dp(4), dp(8))
+        }
+        parent.addView(modeInfo)
     }
 
     private fun addToggleTo(parent: LinearLayout, label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(5), dp(6), dp(5))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
         }
         val tv = TextView(this).apply {
             text = label

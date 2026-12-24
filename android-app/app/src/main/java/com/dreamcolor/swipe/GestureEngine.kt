@@ -92,7 +92,7 @@ class GestureEngine(private val context: Context) {
     var backwardPucker = true
     var backwardGazeLeft = true
 
-    var contentMode = "long"
+    var contentMode = "auto"
     var adMode = false
 
     var calibUpdatedNeutral: String = "Not calibrated"
@@ -151,7 +151,7 @@ class GestureEngine(private val context: Context) {
         forwardGazeRight = prefs.getBoolean("forwardGazeRight", true)
         backwardPucker = prefs.getBoolean("backwardPucker", true)
         backwardGazeLeft = prefs.getBoolean("backwardGazeLeft", true)
-        contentMode = prefs.getString("contentMode", "long") ?: "long"
+        contentMode = prefs.getString("contentModeV2", "auto") ?: "auto"
         adMode = prefs.getBoolean("adMode", false)
         calibUpdatedNeutral = prefs.getString("upd_neutral", "Not calibrated") ?: "Not calibrated"
         calibUpdatedBrow = prefs.getString("upd_brow", "Not calibrated") ?: "Not calibrated"
@@ -174,7 +174,7 @@ class GestureEngine(private val context: Context) {
             .putBoolean("forwardGazeRight", forwardGazeRight)
             .putBoolean("backwardPucker", backwardPucker)
             .putBoolean("backwardGazeLeft", backwardGazeLeft)
-            .putString("contentMode", contentMode)
+            .putString("contentModeV2", contentMode)
             .putBoolean("adMode", adMode)
             .putString("upd_neutral", calibUpdatedNeutral)
             .putString("upd_brow", calibUpdatedBrow)
@@ -567,19 +567,10 @@ class GestureEngine(private val context: Context) {
         lastCommandTime = now
 
         val svc = SwipeAccessibilityService.instance
-        val burstLabel = if (count > 1) "$label x$count" else label
-        val dbg = svc?.debugSummary() ?: ""
-        if (adMode) {
-            svc?.triggerAutoSkipNow()
-            lastActionText = "$burstLabel → SKIP (AD) [$dbg]"
-        } else if (contentMode == "short") {
-            if (isForward) svc?.swipeUp() else svc?.swipeDown()
-            lastActionText = "$burstLabel → ${if (isForward) "NEXT / SWIPE UP" else "BACK / SWIPE DOWN"} [$dbg]"
-        } else {
-            svc?.doubleTapSeekSteps(isForward, count)
-            val amount = (if (isForward) 1 else -1) * count * 10
-            lastActionText = "$burstLabel → SEEK ${if (amount > 0) "+" else ""}${amount}s [$dbg]"
-        }
+        val mode = if (adMode) "ad" else contentMode
+        val resultText = svc?.handleGestureDirection(isForward, count, adMode, mode)
+            ?: "$label → service unavailable"
+        lastActionText = resultText
     }
 
     companion object {
