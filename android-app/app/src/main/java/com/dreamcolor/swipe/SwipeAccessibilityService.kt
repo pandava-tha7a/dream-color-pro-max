@@ -457,7 +457,7 @@ class SwipeAccessibilityService : AccessibilityService() {
 
     private fun matchesSkipNode(node: AccessibilityNodeInfo): Boolean {
         val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-        if (viewId.contains("skip")) {
+        if (viewId.contains("skip_ad") || viewId.contains("skip_button")) {
             return true
         }
 
@@ -465,10 +465,7 @@ class SwipeAccessibilityService : AccessibilityService() {
             .filterNotNull()
             .any { value ->
                 val normalized = value.trim().replace(WHITESPACE_REGEX, " ")
-                SKIP_LABEL_REGEX.matches(normalized) ||
-                    normalized.contains("skip ad", ignoreCase = true) ||
-                    normalized.contains("skip ads", ignoreCase = true) ||
-                    normalized.contains("skip video", ignoreCase = true)
+                SKIP_LABEL_REGEX.containsMatchIn(normalized)
             }
     }
 
@@ -759,7 +756,7 @@ class SwipeAccessibilityService : AccessibilityService() {
         private const val MAX_SKIP_SCAN_DEPTH = 25
         private const val MAX_SKIP_SCAN_NODES = 500
         private const val TAP_DURATION_MS = 40L
-        private const val TAP_GAP_MS = 85L
+        private const val TAP_GAP_MS = 90L
         private const val SEEK_STEP_SPACING_MS = 550L
         private const val SKIP_TAP_DURATION_MS = 45L
         private const val SKIP_SCAN_INTERVAL_MS = 400L
@@ -772,8 +769,7 @@ class SwipeAccessibilityService : AccessibilityService() {
         private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val SKIP_LABEL_REGEX = Regex(
-            "^(skip(?:\\s+ads?)?|skip\\s+in\\s+\\d+\\s*s?|skip\\s+ad\\s+in\\s+\\d+\\s*s?|skip\\s+video)$",
-            RegexOption.IGNORE_CASE
+            "(?i)(skip ads?|skip video|skip in \\d+s?)"
         )
         private const val FORWARD_SEEK_RATIO = 0.75f
         private const val BACKWARD_SEEK_RATIO = 0.25f
