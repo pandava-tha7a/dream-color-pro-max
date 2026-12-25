@@ -115,18 +115,34 @@ class CameraGestureService : Service() {
     private fun analyze(image: ImageProxy, gestureEngine: GestureEngine) {
         var raw: Bitmap? = null
         var upright: Bitmap? = null
+        var scaled: Bitmap? = null
         try {
             raw = image.toBitmap()
             val rotation = image.imageInfo.rotationDegrees
             upright = rotateUpright(raw, rotation)
-            gestureEngine.processBitmap(upright)
+            scaled = scaleForInference(upright)
+            gestureEngine.processBitmap(scaled)
         } catch (e: Exception) {
             Log.e(TAG, "Frame conversion failed", e)
-            upright?.let { if (!it.isRecycled) it.recycle() }
-            raw?.let { if (!it.isRecycled && it !== upright) it.recycle() }
+            scaled?.let { if (!it.isRecycled) it.recycle() }
+            upright?.let { if (!it.isRecycled && it !== scaled) it.recycle() }
+            raw?.let { if (!it.isRecycled && it !== upright && it !== scaled) it.recycle() }
         } finally {
             image.close()
         }
+    }
+
+    private fun scaleForInference(src: Bitmap): Bitmap {
+        val maxSide = 384
+        val w = src.width
+        val h = src.height
+        val scale = maxSide.toFloat() / maxOf(w, h).coerceAtLeast(1)
+        if (scale >= 1f) return src
+        val nw = (w * scale).toInt().coerceAtLeast(1)
+        val nh = (h * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(src, nw, nh, true)
+        if (scaled !== src && !src.isRecycled) src.recycle()
+        return scaled
     }
 
     private fun rotateUpright(raw: Bitmap, rotationDegrees: Int): Bitmap {

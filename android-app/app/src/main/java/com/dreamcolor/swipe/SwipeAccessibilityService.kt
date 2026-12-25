@@ -58,6 +58,9 @@ class SwipeAccessibilityService : AccessibilityService() {
     private var lastSkipScanTime = 0L
 
     @Volatile
+    private var lastSwipeDispatchAt = 0L
+
+    @Volatile
     private var autoSkipClickInProgress = false
 
     @Volatile
@@ -376,10 +379,22 @@ class SwipeAccessibilityService : AccessibilityService() {
             scanState(root, 0, TraversalBudget(), scan, metrics.widthPixels, metrics.heightPixels)
             var shortForm = false
             var longForm = false
-            if (scan.hasShortMarker) {
+            val pb = scan.largestPlayerBounds
+            val pbVertical = pb != null &&
+                pb.height() >= metrics.heightPixels * 0.50f &&
+                pb.height() > pb.width() * 1.05f &&
+                pb.width() >= metrics.widthPixels * 0.30f
+            val pbLandscape = pb != null &&
+                pb.width() >= metrics.widthPixels * 0.35f &&
+                pb.width() > pb.height() * 1.05f
+
+            if (pbVertical && pkg in SHORT_FORM_PACKAGES) {
                 shortForm = true
-                longForm = false
-            } else if (scan.hasLongPlayerMarker && scan.largestPlayerBounds != null) {
+            } else if (scan.hasShortMarker) {
+                shortForm = true
+            } else if (pbLandscape && scan.hasLongPlayerMarker) {
+                longForm = true
+            } else if (scan.hasLongPlayerMarker && pb != null) {
                 when (pkg) {
                     "com.google.android.youtube" -> longForm = true
                     "com.instagram.android" -> longForm = true
@@ -391,7 +406,7 @@ class SwipeAccessibilityService : AccessibilityService() {
             } else if (pkg in LONG_FORM_PACKAGES && pkg !in SHORT_FORM_PACKAGES) {
                 longForm = true
             }
-            val state = ScreenState(pkg, shortForm, longForm, scan.largestPlayerBounds, SystemClock.uptimeMillis())
+            val state = ScreenState(pkg, shortForm, longForm, pb, SystemClock.uptimeMillis())
             screenState = state
             return state
         } catch (e: Exception) {
@@ -637,16 +652,22 @@ class SwipeAccessibilityService : AccessibilityService() {
     }
 
     private fun dispatchSwipe(startAtBottom: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSwipeDispatchAt < 450L) {
+            Log.i(TAG, "Swipe de-dup: ignoring rapid swipe")
+            return
+        }
+        lastSwipeDispatchAt = now
         val m = resources.displayMetrics
-        val x = m.widthPixels * 0.35f
-        val startY = m.heightPixels * (if (startAtBottom) 0.85f else 0.15f)
-        val endY = m.heightPixels * (if (startAtBottom) 0.15f else 0.85f)
+        val x = m.widthPixels * 0.38f
+        val startY = m.heightPixels * (if (startAtBottom) 0.72f else 0.22f)
+        val endY = m.heightPixels * (if (startAtBottom) 0.22f else 0.72f)
         val path = Path().apply {
             moveTo(x, startY)
             lineTo(x, endY)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 120L))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 220L))
             .build()
         dispatchGesture(gesture, null, null)
     }
