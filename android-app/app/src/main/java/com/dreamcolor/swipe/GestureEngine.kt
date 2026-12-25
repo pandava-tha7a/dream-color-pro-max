@@ -283,6 +283,10 @@ class GestureEngine(private val context: Context) {
             browActive = false
             puckerActive = false
             puckerFired = false
+            forwardLatched = false
+            forwardReleaseAt = -1L
+            backwardLatched = false
+            backwardReleaseAt = -1L
         }
     }
 
@@ -676,6 +680,7 @@ class GestureEngine(private val context: Context) {
         val svc = SwipeAccessibilityService.instance
         if (svc == null) {
             lastActionText = "$burstLabel → accessibility service is off"
+            Notifier.gesture(context, lastActionText ?: burstLabel)
             return
         }
         val short = svc.isShortFormActive()
@@ -694,6 +699,7 @@ class GestureEngine(private val context: Context) {
             long -> "$burstLabel → seeking is off"
             else -> "$burstLabel → ignored (no Shorts or video)"
         }
+        Notifier.gesture(context, lastActionText ?: burstLabel)
     }
 
     fun release() {
