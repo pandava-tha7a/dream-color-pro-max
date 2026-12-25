@@ -109,6 +109,7 @@ class SwipeAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (paused) return
         val accessibilityEvent = event ?: return
         val pkg = accessibilityEvent.packageName?.toString() ?: return
         val relevantType =
@@ -187,19 +188,78 @@ class SwipeAccessibilityService : AccessibilityService() {
         return state.playerBounds?.let { Rect(it) }
     }
 
-    fun isShortFormActive(): Boolean {
-        val pkg = currentPackage()
-        if (pkg !in SHORT_FORM_PACKAGES) return false
-        val state = freshScreenState(pkg) ?: return false
-        return state.shortForm
+    enum class ScreenKind { SHORT_FORM, LONG_VIDEO, UNKNOWN }
+
+    @Volatile
+    private var lastVideoRect: Rect? = null
+
+    private class KindScan {
+        var shortId = false
+        var videoArea = 0L
+        var videoRect: Rect? = null
     }
 
-    fun isLongFormVideoActive(): Boolean {
-        val pkg = currentPackage()
-        if (pkg !in LONG_FORM_PACKAGES) return false
-        val state = freshScreenState(pkg) ?: return false
-        return state.longForm
+    private fun scanKind(node: AccessibilityNodeInfo, depth: Int, budget: TraversalBudget, s: KindScan, sw: Int, sh: Int) {
+        if (depth > MAX_STATE_DEPTH || budget.visitedNodes >= MAX_STATE_NODES) return
+        budget.visitedNodes++
+        if (node.isVisibleToUser) {
+            val id = node.viewIdResourceName?.lowercase().orEmpty()
+            val cls = node.className?.toString()?.lowercase().orEmpty()
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (id.contains("reel") || id.contains("shorts") || id.contains("clips_viewer")) s.shortId = true
+            val isVideo = cls.contains("surfaceview") || cls.contains("textureview") ||
+                cls.contains("playerview") || cls.contains("videoview") ||
+                id.contains("player") || id.contains("video_surface")
+            val big = r.width() >= sw * 0.20f && r.height() >= sh * 0.15f
+            if (isVideo && big) {
+                val area = r.width().toLong() * r.height()
+                if (area > s.videoArea) {
+                    s.videoArea = area
+                    s.videoRect = Rect(r)
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            if (budget.visitedNodes >= MAX_STATE_NODES) break
+            val child = node.getChild(i) ?: continue
+            try {
+                scanKind(child, depth + 1, budget, s, sw, sh)
+            } finally {
+                child.recycle()
+            }
+        }
     }
+
+    fun screenKind(): ScreenKind {
+        val root = rootInActiveWindow ?: return ScreenKind.UNKNOWN
+        try {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (pkg !in SHORT_FORM_PACKAGES && pkg !in LONG_FORM_PACKAGES) return ScreenKind.UNKNOWN
+            val m = resources.displayMetrics
+            val s = KindScan()
+            scanKind(root, 0, TraversalBudget(), s, m.widthPixels, m.heightPixels)
+            val rect = s.videoRect
+            if (rect != null) {
+                if (rect.height() >= rect.width() * 1.3f) {
+                    lastVideoRect = null
+                    return ScreenKind.SHORT_FORM
+                }
+                if (rect.width() > rect.height() * 1.15f) {
+                    lastVideoRect = Rect(rect)
+                    return ScreenKind.LONG_VIDEO
+                }
+            }
+            lastVideoRect = null
+            return if (s.shortId) ScreenKind.SHORT_FORM else ScreenKind.UNKNOWN
+        } finally {
+            root.recycle()
+        }
+    }
+
+    fun isShortFormActive(): Boolean = screenKind() == ScreenKind.SHORT_FORM
+
+    fun isLongFormVideoActive(): Boolean = screenKind() == ScreenKind.LONG_VIDEO
 
     fun debugSummary(): String {
         val pkg = currentPackage().ifEmpty { "none" }
@@ -269,7 +329,7 @@ class SwipeAccessibilityService : AccessibilityService() {
             return
         }
         val metrics = resources.displayMetrics
-        val bounds = cachedPlayerBounds()
+        val bounds = lastVideoRect?.let { Rect(it) } ?: cachedPlayerBounds()
         if (
             bounds == null ||
             bounds.width() < metrics.widthPixels * 0.35f ||
@@ -767,5 +827,7 @@ class SwipeAccessibilityService : AccessibilityService() {
         )
         var instance: SwipeAccessibilityService? = null
             private set
+        @Volatile
+        var paused: Boolean = false
     }
 }
